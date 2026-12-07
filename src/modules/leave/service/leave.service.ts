@@ -67,7 +67,7 @@ export class LeaveService {
     }
 
     // 6. Update pending balance
-    const updatedBalance = await LeaveBalanceRepository.updateBalance(db as any, balance.id, balance.version, {
+    const updatedBalance = await LeaveBalanceRepository.updateBalance(db, balance.id, balance.version, {
       pendingDays: balance.pendingDays + requestedDays
     });
 
@@ -120,7 +120,7 @@ export class LeaveService {
     if (!balance) throw new AppError("Balance record not found.", 404, "LEAVE_BALANCE_NOT_FOUND");
 
     // 3. Update Balance (pending -> used)
-    const updatedBalance = await LeaveBalanceRepository.updateBalance(db as any, balance.id, balance.version, {
+    const updatedBalance = await LeaveBalanceRepository.updateBalance(db, balance.id, balance.version, {
       pendingDays: Math.max(0, balance.pendingDays - request.requestedDays),
       usedDays: balance.usedDays + request.requestedDays
     });
@@ -130,7 +130,7 @@ export class LeaveService {
     }
 
     // 4. Update Request Status
-    const updatedRequest = await LeaveRequestRepository.updateStatus(db as any, request.id, organizationId, request.version, {
+    const updatedRequest = await LeaveRequestRepository.updateStatus(db, request.id, organizationId, request.version, {
       status: "APPROVED",
       approvedAt: new Date(),
       approvedBy: approverId
@@ -166,13 +166,13 @@ export class LeaveService {
     const balance = await LeaveBalanceRepository.findByEmployeeAndType(organizationId, request.employeeId, request.leaveTypeId, currentYear);
     if (!balance) throw new AppError("Balance record not found.", 404, "LEAVE_BALANCE_NOT_FOUND");
 
-    const updatedBalance = await LeaveBalanceRepository.updateBalance(db as any, balance.id, balance.version, {
+    const updatedBalance = await LeaveBalanceRepository.updateBalance(db, balance.id, balance.version, {
       pendingDays: Math.max(0, balance.pendingDays - request.requestedDays)
     });
 
     if (!updatedBalance) throw new AppError("Leave balance was modified concurrently.", 409, "CONCURRENCY_CONFLICT");
 
-    const updatedRequest = await LeaveRequestRepository.updateStatus(db as any, request.id, organizationId, request.version, {
+    const updatedRequest = await LeaveRequestRepository.updateStatus(db, request.id, organizationId, request.version, {
       status: "REJECTED",
       rejectedAt: new Date(),
       rejectedBy: rejecterId,
@@ -216,14 +216,14 @@ export class LeaveService {
       newUsedDays = Math.max(0, balance.usedDays - request.requestedDays);
     }
 
-    const updatedBalance = await LeaveBalanceRepository.updateBalance(db as any, balance.id, balance.version, {
+    const updatedBalance = await LeaveBalanceRepository.updateBalance(db, balance.id, balance.version, {
       pendingDays: newPendingDays,
       usedDays: newUsedDays
     });
 
     if (!updatedBalance) throw new AppError("Leave balance was modified concurrently.", 409, "CONCURRENCY_CONFLICT");
 
-    const updatedRequest = await LeaveRequestRepository.updateStatus(db as any, request.id, organizationId, request.version, {
+    const updatedRequest = await LeaveRequestRepository.updateStatus(db, request.id, organizationId, request.version, {
       status: "CANCELLED"
     });
 

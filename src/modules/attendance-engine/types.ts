@@ -22,6 +22,7 @@ export const AttendanceFlag = {
   REJECTED_TENANT: "REJECTED_TENANT",
   GPS_UNAVAILABLE: "GPS_UNAVAILABLE",
   CLOCK_DRIFT: "CLOCK_DRIFT",
+  OFFLINE_PIN_PROHIBITED: "OFFLINE_PIN_PROHIBITED",
 } as const;
 export type AttendanceFlag = typeof AttendanceFlag[keyof typeof AttendanceFlag];
 

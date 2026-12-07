@@ -50,9 +50,17 @@ export interface NavItem {
   hasBadge?: boolean;
 }
 
+export interface ShellUser {
+  name: string;
+  email: string;
+  role: string;
+  isPlatformUser?: boolean;
+  supportTenantId?: string | null;
+}
+
 interface AppShellProps {
   children: ReactNode;
-  user: any;
+  user: ShellUser;
   navigation: NavItem[];
   title: string;
   operationsCount?: number;

@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { createApiResponse } from "@/lib/api-response";
 import { NextRequest, NextResponse } from "next/server";
-import { requireTenantContext } from "@/lib/auth";
+import { requireActiveTenantContext } from "@/lib/auth";
 import { PermissionService } from "@/modules/permissions/service/permission.service";
 import { SalaryService } from "@/modules/payroll/services/salary.service";
 import { salarySettingInsertSchema } from "@/modules/payroll/validators";
@@ -9,7 +9,7 @@ import { AppError } from "@/lib/errors";
 
 export async function POST(req: NextRequest) {
   try {
-    const user = await requireTenantContext();
+    const user = await requireActiveTenantContext();
     if (PermissionService.cannot(user, "payroll.settings")) {
       return createApiResponse({ success: false, message: "Forbidden", status: 403, errors: { code: "FORBIDDEN" } });
     }

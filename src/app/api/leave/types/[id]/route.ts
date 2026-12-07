@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { getSession } from "@/lib/auth";
+import { getSession, getTenantId } from "@/lib/auth";
 import { LeavePolicyService } from "@/modules/leave/service/leave-policy.service";
 import { logger } from "@/lib/logger";
 import { PermissionService } from "@/lib/rbac";
@@ -24,7 +24,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   return logger.track(`GET /api/leave/types/${resolvedParams.id}`, async () => {
     try {
       const session = await getSession();
-      if (!session || !session.organizationId) {
+      const tenantId = getTenantId(session);
+      if (!session || !tenantId) {
         return createApiResponse({ success: false, message: "Unauthorized", status: 401 });
       }
 
@@ -32,7 +33,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
         return createApiResponse({ success: false, message: "Forbidden", status: 403 });
       }
 
-      const type = await LeavePolicyService.getType(resolvedParams.id, session.organizationId);
+      const type = await LeavePolicyService.getType(resolvedParams.id, tenantId);
       if (!type) {
         return createApiResponse({ success: false, message: "Leave type not found", status: 404, errors: { code: "LEAVE_TYPE_NOT_FOUND" } });
       }
@@ -59,7 +60,8 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   return logger.track(`PATCH /api/leave/types/${resolvedParams.id}`, async () => {
     try {
       const session = await getSession();
-      if (!session || !session.organizationId) {
+      const tenantId = getTenantId(session);
+      if (!session || !tenantId) {
         return createApiResponse({ success: false, message: "Unauthorized", status: 401 });
       }
 
@@ -70,7 +72,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       const body = await req.json();
       const parsed = updateLeaveTypeSchema.parse(body);
 
-      const updatedType = await LeavePolicyService.updateType(resolvedParams.id, session.organizationId, {
+      const updatedType = await LeavePolicyService.updateType(resolvedParams.id, tenantId, {
         ...parsed,
         updatedBy: session.userId,
       });

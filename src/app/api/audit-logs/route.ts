@@ -2,14 +2,15 @@ import { NextRequest } from "next/server";
 import { db } from "@/db";
 import { auditLogs } from "@/db/schema";
 import { desc, eq } from "drizzle-orm";
-import { getSession } from "@/lib/auth";
+import { getSession, getTenantId } from "@/lib/auth";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
 
 export async function GET(req: NextRequest) {
   try {
     const session = await getSession();
-    if (!session || !session.organizationId) {
+    const tenantId = getTenantId(session);
+    if (!session || !tenantId) {
       return createApiResponse({
         success: false,
         message: "Unauthorized",
@@ -32,7 +33,7 @@ export async function GET(req: NextRequest) {
     const logs = await db
       .select()
       .from(auditLogs)
-      .where(eq(auditLogs.organizationId, session.organizationId))
+      .where(eq(auditLogs.organizationId, tenantId))
       .orderBy(desc(auditLogs.createdAt))
       .limit(limit)
       .offset(offset);

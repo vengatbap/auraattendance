@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { getSession } from "@/lib/auth";
+import { getSession, getTenantId } from "@/lib/auth";
 import { LeavePolicyService } from "@/modules/leave/service/leave-policy.service";
 import { logger } from "@/lib/logger";
 import { PermissionService } from "@/lib/rbac";
@@ -23,7 +23,8 @@ export async function GET() {
   return logger.track("GET /api/leave/types", async () => {
     try {
       const session = await getSession();
-      if (!session || !session.organizationId) {
+      const tenantId = getTenantId(session);
+      if (!session || !tenantId) {
         return createApiResponse({ success: false, message: "Unauthorized", status: 401 });
       }
 
@@ -31,7 +32,7 @@ export async function GET() {
         return createApiResponse({ success: false, message: "Forbidden", status: 403 });
       }
 
-      const types = await LeavePolicyService.listTypes(session.organizationId);
+      const types = await LeavePolicyService.listTypes(tenantId);
 
       return createApiResponse({
         success: true,
@@ -54,7 +55,8 @@ export async function POST(req: NextRequest) {
   return logger.track("POST /api/leave/types", async () => {
     try {
       const session = await getSession();
-      if (!session || !session.organizationId) {
+      const tenantId = getTenantId(session);
+      if (!session || !tenantId) {
         return createApiResponse({ success: false, message: "Unauthorized", status: 401 });
       }
 
@@ -67,7 +69,7 @@ export async function POST(req: NextRequest) {
 
       const newType = await LeavePolicyService.createType({
         ...parsed,
-        organizationId: session.organizationId,
+        organizationId: tenantId,
         createdBy: session.userId,
       });
 

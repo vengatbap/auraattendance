@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { getSession } from "@/lib/auth";
+import { getSession, getTenantId } from "@/lib/auth";
 import { LeaveService } from "@/modules/leave/service/leave.service";
 import { logger } from "@/lib/logger";
 import { PermissionService } from "@/lib/rbac";
@@ -10,7 +10,8 @@ export async function GET(req: NextRequest) {
   return logger.track("GET /api/leave/payroll-summary", async () => {
     try {
       const session = await getSession();
-      if (!session || !session.organizationId) {
+      const tenantId = getTenantId(session);
+      if (!session || !tenantId) {
         return createApiResponse({ success: false, message: "Unauthorized", status: 401 });
       }
 
@@ -32,7 +33,7 @@ export async function GET(req: NextRequest) {
       const periodEnd = new Date(endStr);
 
       const summary = await LeaveService.getPayrollSummary(
-        session.organizationId,
+        tenantId,
         employeeId,
         periodStart,
         periodEnd

@@ -22,38 +22,37 @@ export class AuthenticationStage implements PunchStage {
         return;
       }
       
-      // Face payload could be passed directly from client as faceMatchPassed or raw descriptor
-      // In Aura V1, the client does the match, we just trust the token or do a distance check if descriptor is passed
+      // Always perform server-side Euclidean distance verification when a descriptor is supplied
       let faceMatchPassed = context.input.faceMatchPassed;
-      
-      if (context.input.descriptor && !faceMatchPassed) {
-         // Fallback legacy Euclidean distance logic
-         const profiles = await AttendanceEngineRepository.findEmployeeProfiles(orgId);
-         let bestMatch: any = null;
-         for (const profile of profiles) {
-           const dbEmbedding = profile.embedding as number[];
-           if (!dbEmbedding || dbEmbedding.length !== context.input.descriptor.length) continue;
-     
-           let sum = 0;
-           for (let i = 0; i < context.input.descriptor.length; i++) {
-             const diff = context.input.descriptor[i] - dbEmbedding[i];
-             sum += diff * diff;
-           }
-           const dist = Math.sqrt(sum);
-           if (bestMatch === null || dist < bestMatch.distance) {
-             bestMatch = { employeeId: profile.employeeId, distance: dist };
-           }
-         }
-         
-         const threshold = context.organization?.faceMatchThreshold ?? 0.6;
-         if (bestMatch) {
-            context.faceDistance = bestMatch.distance;
-            context.faceThreshold = threshold;
-            faceMatchPassed = bestMatch.distance <= (1 - threshold);
-            if (faceMatchPassed) {
-               context.input.employeeId = bestMatch.employeeId;
-            }
-         }
+
+      if (context.input.descriptor) {
+        const profiles = await AttendanceEngineRepository.findEmployeeProfiles(orgId);
+        let bestMatch: { employeeId: string; distance: number } | null = null;
+        for (const profile of profiles) {
+          const dbEmbedding = profile.embedding as number[];
+          if (!dbEmbedding || dbEmbedding.length !== context.input.descriptor.length) continue;
+
+          let sum = 0;
+          for (let i = 0; i < context.input.descriptor.length; i++) {
+            const diff = context.input.descriptor[i] - dbEmbedding[i];
+            sum += diff * diff;
+          }
+          const dist = Math.sqrt(sum);
+          if (bestMatch === null || dist < bestMatch.distance) {
+            bestMatch = { employeeId: profile.employeeId, distance: dist };
+          }
+        }
+
+        const threshold = context.organization?.faceMatchThreshold ?? 0.6;
+        faceMatchPassed = false;
+        if (bestMatch) {
+          context.faceDistance = bestMatch.distance;
+          context.faceThreshold = threshold;
+          faceMatchPassed = bestMatch.distance <= (1 - threshold);
+          if (faceMatchPassed) {
+            context.input.employeeId = bestMatch.employeeId;
+          }
+        }
       }
 
       const authAttempt: AuthenticationAttempt = {
@@ -74,7 +73,7 @@ export class AuthenticationStage implements PunchStage {
     else if (method === "PIN") {
       if (context.input.isOffline) {
         context.outcome = "REJECTED";
-        context.flags.push("OFFLINE_PIN_PROHIBITED" as any);
+        context.flags.push(AttendanceFlag.OFFLINE_PIN_PROHIBITED);
         context.warnings.push("Offline PIN authentication is not supported.");
         return;
       }

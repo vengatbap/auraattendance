@@ -32,22 +32,22 @@ import { PunchInput, TrustedAttendanceContext } from "@/modules/attendance-engin
 
 describe("🧪 Step 4: Full End-to-End Workforce Lifecycle Suite", { timeout: 60000 }, () => {
   let orgId: string;
-  let tenantAdminUser: any;
-  let managerUser: any;
-  let supervisorUser: any;
-  let payrollUser: any;
-  let siteTubli: any;
-  let deptDistribution: any;
+  let tenantAdminUser: typeof users.$inferSelect;
+  let managerUser: typeof users.$inferSelect;
+  let supervisorUser: typeof users.$inferSelect;
+  let payrollUser: typeof users.$inferSelect;
+  let siteTubli: typeof sites.$inferSelect;
+  let deptDistribution: typeof departments.$inferSelect;
 
   // The 8 Master Employees
-  let empA_Normal: any;
-  let empB_Late: any;
-  let empC_MissingOut: any;
-  let empD_OutsideGeo: any;
-  let empE_PinFallback: any;
-  let empF_ApprovedLeave: any;
-  let empG_UnpaidAbsent: any;
-  let empH_Overtime: any;
+  let empA_Normal: typeof employees.$inferSelect;
+  let empB_Late: typeof employees.$inferSelect;
+  let empC_MissingOut: typeof employees.$inferSelect;
+  let empD_OutsideGeo: typeof employees.$inferSelect;
+  let empE_PinFallback: typeof employees.$inferSelect;
+  let empF_ApprovedLeave: typeof employees.$inferSelect;
+  let empG_UnpaidAbsent: typeof employees.$inferSelect;
+  let empH_Overtime: typeof employees.$inferSelect;
 
   const defaultPin = "4821";
   let defaultPinHash: string;
@@ -144,7 +144,7 @@ describe("🧪 Step 4: Full End-to-End Workforce Lifecycle Suite", { timeout: 60
       { code: `H-${Date.now()}`, name: "Dana Al-Habsi", desig: "Valve Inspector", salary: "2750.00" },
     ];
 
-    const createdEmps: any[] = [];
+    const createdEmps: (typeof employees.$inferSelect)[] = [];
     for (const spec of employeeSpecs) {
       const [emp] = await db
         .insert(employees)

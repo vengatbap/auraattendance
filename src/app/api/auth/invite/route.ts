@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { getSession } from "@/lib/auth";
+import { getSession, getTenantId } from "@/lib/auth";
 import { inviteAdminSchema } from "@/modules/invitations/validator/invitation.validator";
 import { invitationService } from "@/modules/invitations/service/invitation.service";
 import { PermissionService } from "@/lib/rbac";
@@ -10,7 +10,8 @@ export async function POST(req: Request) {
   return logger.track("Invite Admin API", async () => {
     try {
       const session = await getSession();
-      if (!session || !session.organizationId) {
+      const tenantId = getTenantId(session);
+      if (!session || !tenantId) {
         return createApiResponse({
           success: false,
           message: "Unauthorized",
@@ -39,7 +40,7 @@ export async function POST(req: Request) {
       }
 
       const invitation = await invitationService.inviteAdmin(
-        session.organizationId,
+        tenantId,
         parsed.data.email,
         session.userId
       );

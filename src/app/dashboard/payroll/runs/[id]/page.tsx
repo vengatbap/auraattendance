@@ -1,4 +1,4 @@
-import { requireTenantContext } from "@/lib/auth";
+import { requireActiveTenantContext } from "@/lib/auth";
 import { PermissionService } from "@/modules/permissions/service/permission.service";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
@@ -10,7 +10,7 @@ import { AlertCircle, FileText, ChevronDown } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
 export default async function RunDetailsPage({ params }: { params: Promise<{ id: string }> }) {
-  const session = await requireTenantContext();
+  const session = await requireActiveTenantContext();
   if (PermissionService.cannot(session, "payroll.read")) {
     redirect("/dashboard");
   }

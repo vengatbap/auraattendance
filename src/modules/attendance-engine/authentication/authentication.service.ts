@@ -1,14 +1,19 @@
 import { db } from "@/db";
 import { attendanceCredentials } from "@/db/schema";
 import { eq, and } from "drizzle-orm";
-import * as bcrypt from "bcrypt";
+import bcrypt from "bcryptjs";
 
 export type AuthenticationMethod = "FACE" | "PIN" | "FINGERPRINT" | "SUPERVISOR";
 export type AuthenticationResult = "VERIFIED" | "FAILED";
 
 export interface AuthenticationAttempt {
   method: AuthenticationMethod;
-  payload: any;
+  payload: {
+    employeeId?: string;
+    faceMatchPassed?: boolean;
+    pin?: string;
+    [key: string]: unknown;
+  };
   employeeId?: string;
 }
 

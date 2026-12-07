@@ -1,5 +1,5 @@
 import { db } from "@/db";
-import { attendanceLogs, attendanceAdjustments, auditLogs } from "@/db/schema";
+import { attendanceLogs, attendanceAdjustments, auditLogs, employees } from "@/db/schema";
 import { and, eq, desc, inArray } from "drizzle-orm";
 
 export enum AnomalyType {
@@ -11,23 +11,26 @@ export enum AnomalyType {
   FACE_NOT_REGISTERED = "FACE_NOT_REGISTERED",
 }
 
+export interface AnomalyEmployeeSummary {
+  id: string;
+  name: string;
+  employeeCode: string;
+  [key: string]: unknown;
+}
+
 export interface AnomalyItem {
   id: string;
+  logId: string | null;
+  employeeId?: string;
+  employee: AnomalyEmployeeSummary;
   type: AnomalyType;
   title: string;
   description: string;
-  timestamp: Date | string;
-  severity: "high" | "medium" | "low";
-  employeeName: string;
-  employeeCode: string;
-  siteName: string;
-  actions: string[];
-  suggestedCheckOut?: string;
   data: Record<string, unknown>;
 }
 
 export class OperationsService {
-  static async getAnomalies(organizationId: string) {
+  static async getAnomalies(organizationId: string): Promise<AnomalyItem[]> {
     const anomalies: AnomalyItem[] = [];
     const todayStr = new Date().toISOString().split("T")[0];
 
@@ -51,7 +54,7 @@ export class OperationsService {
     for (const log of logs) {
       if (resolvedLogIds.has(log.id)) continue;
 
-      const dateStr = typeof log.date === "string" ? log.date : (log.date instanceof Date ? log.date.toISOString().split("T")[0] : String(log.date));
+      const dateStr = String(log.date).slice(0, 10);
       const flags = (log.flags as string[]) || [];
 
       // MISSING_CHECKOUT
@@ -182,7 +185,14 @@ export class OperationsService {
     const afterState: Record<string, unknown> = { ...log };
 
     if (id.startsWith("MC_") && resolutionType === "suggest_checkout") {
-      updateData.checkOutTime = new Date(extraData?.checkOutTime as string);
+      if (!extraData?.checkOutTime || typeof extraData.checkOutTime !== "string") {
+        throw new Error("A valid checkOutTime is required for suggest_checkout resolution");
+      }
+      const parsedCheckOut = new Date(extraData.checkOutTime);
+      if (Number.isNaN(parsedCheckOut.getTime())) {
+        throw new Error("Invalid checkOutTime date format");
+      }
+      updateData.checkOutTime = parsedCheckOut;
       updateData.updatedAt = new Date();
       updateData.authenticationMethod = "SUPERVISOR";
       updateData.performedBy = userId;

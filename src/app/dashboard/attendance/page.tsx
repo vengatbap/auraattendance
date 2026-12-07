@@ -90,15 +90,19 @@ export default function AttendancePage() {
         const sitesData = await sitesRes.json();
         setSites(sitesData.sites || []);
       }
-    } catch (err: any) {
-      toast.error(err.message || "Failed to load records");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to load records");
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchData();
+    const timer = setTimeout(() => {
+      void fetchData();
+    }, 0);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dateFilter, customStartDate, customEndDate, siteId]);
 
   // Debounced search trigger

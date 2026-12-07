@@ -41,7 +41,13 @@ export function AttendanceCorrectionModal({ isOpen, onClose, logId, onSuccess, e
 
     setLoading(true);
     try {
-      const payload: any = {
+      const payload: {
+        attendanceLogId: string;
+        type: string;
+        reason: string;
+        checkInTime?: string;
+        checkOutTime?: string;
+      } = {
         attendanceLogId: logId,
         type,
         reason,
@@ -64,8 +70,8 @@ export function AttendanceCorrectionModal({ isOpen, onClose, logId, onSuccess, e
       toast.success(data.message || "Attendance adjusted successfully");
       onSuccess();
       onClose();
-    } catch (error: any) {
-      toast.error(error.message);
+    } catch (error: unknown) {
+      toast.error(error instanceof Error ? error.message : "Failed to adjust attendance");
     } finally {
       setLoading(false);
     }

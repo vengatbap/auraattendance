@@ -1,5 +1,6 @@
 import { ReactNode } from "react";
-import { requireTenantContext } from "@/lib/auth";
+import { redirect } from "next/navigation";
+import { getSession, getTenantId } from "@/lib/auth";
 import { db } from "@/db";
 import { users, organizations } from "@/db/schema";
 import { eq } from "drizzle-orm";
@@ -20,20 +21,31 @@ const navItems = [
 ];
 
 export default async function DashboardLayout({ children }: { children: ReactNode }) {
-  const session = await requireTenantContext();
+  const session = await getSession();
+  if (!session || !session.userId) {
+    redirect("/login");
+  }
+
+  const tenantId = getTenantId(session);
+  if (!tenantId) {
+    if (session.isPlatformUser) {
+      redirect("/admin");
+    }
+    redirect("/login");
+  }
 
   const [userRecord, orgRecord] = await Promise.all([
     db.query.users.findFirst({ where: eq(users.id, session.userId) }),
-    db.query.organizations.findFirst({ where: eq(organizations.id, session.organizationId) })
+    db.query.organizations.findFirst({ where: eq(organizations.id, tenantId) }),
   ]);
 
   let operationsCount = 0;
   if (PermissionService.can(session, "attendance.update")) {
     try {
-      const anomalies = await OperationsService.getAnomalies(session.organizationId);
+      const anomalies = await OperationsService.getAnomalies(tenantId);
       operationsCount = anomalies.length;
-    } catch (err) {
-      // ignore
+    } catch {
+      // Non-fatal badge count failure
     }
   }
 
@@ -45,12 +57,12 @@ export default async function DashboardLayout({ children }: { children: ReactNod
     supportTenantId: session.supportTenantId || null,
   };
 
-  const allowedNavigation = navItems.filter(item => PermissionService.can(session, item.permission));
+  const allowedNavigation = navItems.filter((item) => PermissionService.can(session, item.permission));
 
   return (
-    <AppShell 
-      user={topbarUser} 
-      navigation={allowedNavigation} 
+    <AppShell
+      user={topbarUser}
+      navigation={allowedNavigation}
       title={orgRecord?.name || "Workspace"}
       operationsCount={operationsCount}
     >

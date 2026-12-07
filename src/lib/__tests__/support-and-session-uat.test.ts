@@ -159,7 +159,7 @@ describe("🔐 Step 5 & Step 6: Support Mode, Audit Attribution & Session Lifecy
       mockCookieStore.set(SESSION_COOKIE_NAME, token);
 
       await enterSupportSession("org_bws_101");
-      let currentSession = await requirePlatformTenantAccess();
+      const currentSession = await requirePlatformTenantAccess();
       expect(currentSession.supportTenantId).toBe("org_bws_101");
 
       await exitSupportSession();

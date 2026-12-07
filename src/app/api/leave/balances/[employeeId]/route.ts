@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { getSession } from "@/lib/auth";
+import { getSession, getTenantId } from "@/lib/auth";
 import { LeaveBalanceService } from "@/modules/leave/service/leave-balance.service";
 import { logger } from "@/lib/logger";
 import { PermissionService } from "@/lib/rbac";
@@ -11,7 +11,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ empl
   return logger.track(`GET /api/leave/balances/${resolvedParams.employeeId}`, async () => {
     try {
       const session = await getSession();
-      if (!session || !session.organizationId) {
+      const tenantId = getTenantId(session);
+      if (!session || !tenantId) {
         return createApiResponse({ success: false, message: "Unauthorized", status: 401 });
       }
 
@@ -23,7 +24,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ empl
       // Determine year, default to current year
       const year = searchParams.has("year") ? parseInt(searchParams.get("year")!) : new Date().getFullYear();
 
-      const balances = await LeaveBalanceService.getEmployeeBalances(session.organizationId, resolvedParams.employeeId, year);
+      const balances = await LeaveBalanceService.getEmployeeBalances(tenantId, resolvedParams.employeeId, year);
 
       return createApiResponse({
         success: true,

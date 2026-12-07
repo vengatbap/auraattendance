@@ -3,9 +3,12 @@ import { db } from "@/db";
 import { organizations } from "@/db/schema";
 import { z } from "zod";
 import { eq, and } from "drizzle-orm";
-import { getSession } from "@/lib/auth";
+import { getSession, getTenantId } from "@/lib/auth";
 import { PermissionService } from "@/lib/rbac";
+import { AuditService } from "@/modules/audit/service/audit.service";
 import { createApiResponse } from "@/lib/api-response";
+
+const MASKED_SECRET = "••••••••";
 
 const settingsSchema = z.object({
   name: z.string().min(1).optional(),
@@ -36,10 +39,20 @@ const settingsSchema = z.object({
   smsEnabled: z.boolean().optional(),
 });
 
+function sanitizeOrgSettings<T extends { smtpSettings?: unknown }>(org: T): T {
+  if (!org.smtpSettings || typeof org.smtpSettings !== "object") return org;
+  const smtp = { ...(org.smtpSettings as Record<string, unknown>) };
+  if (typeof smtp.pass === "string" && smtp.pass.length > 0) {
+    smtp.pass = MASKED_SECRET;
+  }
+  return { ...org, smtpSettings: smtp };
+}
+
 export async function GET() {
   try {
     const session = await getSession();
-    if (!session || !session.organizationId) {
+    const tenantId = getTenantId(session);
+    if (!session || !tenantId) {
       return createApiResponse({
         success: false,
         message: "Unauthorized",
@@ -47,7 +60,6 @@ export async function GET() {
       });
     }
 
-    // RBAC Authorization check
     if (PermissionService.cannot(session, "settings.read")) {
       return createApiResponse({
         success: false,
@@ -59,7 +71,7 @@ export async function GET() {
     const [org] = await db
       .select()
       .from(organizations)
-      .where(eq(organizations.id, session.organizationId))
+      .where(eq(organizations.id, tenantId))
       .limit(1);
 
     if (!org) {
@@ -73,7 +85,7 @@ export async function GET() {
     return createApiResponse({
       success: true,
       message: "Settings fetched successfully",
-      data: org,
+      data: sanitizeOrgSettings(org),
     });
   } catch (error) {
     console.error("Get settings error:", error);
@@ -88,7 +100,8 @@ export async function GET() {
 export async function PUT(req: NextRequest) {
   try {
     const session = await getSession();
-    if (!session || !session.organizationId) {
+    const tenantId = getTenantId(session);
+    if (!session || !tenantId) {
       return createApiResponse({
         success: false,
         message: "Unauthorized",
@@ -96,7 +109,6 @@ export async function PUT(req: NextRequest) {
       });
     }
 
-    // RBAC Authorization check
     if (PermissionService.cannot(session, "settings.update")) {
       return createApiResponse({
         success: false,
@@ -116,11 +128,10 @@ export async function PUT(req: NextRequest) {
       });
     }
 
-    // Fetch original organization settings to extract the version for optimistic locking
     const [originalOrg] = await db
       .select()
       .from(organizations)
-      .where(eq(organizations.id, session.organizationId))
+      .where(eq(organizations.id, tenantId))
       .limit(1);
 
     if (!originalOrg) {
@@ -131,18 +142,27 @@ export async function PUT(req: NextRequest) {
       });
     }
 
+    const updatePayload = { ...result.data };
+    if (updatePayload.smtpSettings && updatePayload.smtpSettings.pass === MASKED_SECRET) {
+      const existingSmtp = (originalOrg.smtpSettings as Record<string, unknown> | null) ?? {};
+      updatePayload.smtpSettings = {
+        ...updatePayload.smtpSettings,
+        pass: typeof existingSmtp.pass === "string" ? existingSmtp.pass : undefined,
+      };
+    }
+
     const currentVersion = originalOrg.version ?? 1;
 
     const [updated] = await db
       .update(organizations)
       .set({
-        ...result.data,
+        ...updatePayload,
         updatedAt: new Date(),
         version: currentVersion + 1,
       })
       .where(
         and(
-          eq(organizations.id, session.organizationId),
+          eq(organizations.id, tenantId),
           eq(organizations.version, currentVersion)
         )
       )
@@ -156,10 +176,19 @@ export async function PUT(req: NextRequest) {
       });
     }
 
+    await AuditService.log({
+      organizationId: tenantId,
+      userId: session.userId,
+      action: "SETTINGS_UPDATED",
+      entity: "organizations",
+      entityId: tenantId,
+      details: { updatedFields: Object.keys(result.data) },
+    });
+
     return createApiResponse({
       success: true,
       message: "Settings saved successfully",
-      data: updated,
+      data: sanitizeOrgSettings(updated),
     });
   } catch (error) {
     console.error("Save settings error:", error);

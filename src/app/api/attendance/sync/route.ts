@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { NextRequest } from "next/server";
-import { getSession, decrypt } from "@/lib/auth";
+import { getSession, getTenantId, decrypt } from "@/lib/auth";
 import { logger } from "@/lib/logger";
 import { createApiResponse } from "@/lib/api-response";
 import { OfflineSyncService } from "@/modules/attendance-engine";
@@ -39,8 +39,9 @@ export async function POST(req: NextRequest) {
       let kioskId: string | undefined = undefined;
 
       const session = await getSession();
-      if (session?.organizationId) {
-        trustedOrgId = session.organizationId;
+      const sessionTenantId = getTenantId(session);
+      if (sessionTenantId) {
+        trustedOrgId = sessionTenantId;
       } else if (kioskToken) {
         try {
           const kioskPayload = await decrypt(kioskToken);

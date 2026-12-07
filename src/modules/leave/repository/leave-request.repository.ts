@@ -19,7 +19,7 @@ export class LeaveRequestRepository {
   }
 
   static async updateStatus(
-    dbClient: Parameters<Parameters<typeof db.transaction>[0]>[0],
+    dbClient: typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0],
     id: string,
     organizationId: string,
     expectedVersion: number,

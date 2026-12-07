@@ -1,4 +1,4 @@
-import { getSession, requireTenantContext } from "@/lib/auth";
+import { getSession, requireActiveTenantContext } from "@/lib/auth";
 import { PermissionService } from "@/modules/permissions/service/permission.service";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
@@ -13,7 +13,7 @@ export default async function PayslipPage({
   params: Promise<{ employeeId: string }>;
   searchParams: Promise<{ runId: string }>;
 }) {
-  const session = await requireTenantContext();
+  const session = await requireActiveTenantContext();
   if (PermissionService.cannot(session, "payroll.payslip.read")) {
     redirect("/dashboard");
   }

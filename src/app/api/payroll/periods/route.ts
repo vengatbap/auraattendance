@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { createApiResponse } from "@/lib/api-response";
 import { NextRequest, NextResponse } from "next/server";
-import { requireTenantContext } from "@/lib/auth";
+import { requireActiveTenantContext } from "@/lib/auth";
 import { PermissionService } from "@/modules/permissions/service/permission.service";
 import { PayrollService } from "@/modules/payroll/services/payroll.service";
 import { payrollPeriodInsertSchema } from "@/modules/payroll/validators";
@@ -12,7 +12,7 @@ import { eq, desc } from "drizzle-orm";
 
 export async function POST(req: NextRequest) {
   try {
-    const user = await requireTenantContext();
+    const user = await requireActiveTenantContext();
     if (PermissionService.cannot(user, "payroll.create")) {
       return createApiResponse({ success: false, message: "Forbidden", status: 403, errors: { code: "FORBIDDEN" } });
     }
@@ -49,7 +49,7 @@ export async function POST(req: NextRequest) {
 
 export async function GET(req: NextRequest) {
   try {
-    const user = await requireTenantContext();
+    const user = await requireActiveTenantContext();
     if (PermissionService.cannot(user, "payroll.read")) {
       return createApiResponse({ success: false, message: "Forbidden", status: 403, errors: { code: "FORBIDDEN" } });
     }

@@ -29,6 +29,14 @@ export enum AnomalyType {
   OFFLINE_SYNC = "OFFLINE_SYNC",
 }
 
+interface AnomalyData {
+  checkInTime?: string | Date | null;
+  date?: string | Date | null;
+  siteName?: string | null;
+  site?: { name?: string | null } | null;
+  [key: string]: unknown;
+}
+
 interface Anomaly {
   id: string;
   type: AnomalyType;
@@ -39,8 +47,8 @@ interface Anomaly {
     name: string;
     employeeCode: string;
   };
-  data: any;
-  status: "pending" | "resolved";
+  data: AnomalyData;
+  status?: "pending" | "resolved";
 }
 
 export function OperationsClient() {
@@ -49,10 +57,6 @@ export function OperationsClient() {
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"ALL" | "MISSING_CHECKOUT" | "OUTSIDE_GEOFENCE" | "FACE" | "OTHER">("ALL");
 
-  useEffect(() => {
-    fetchAnomalies();
-  }, []);
-
   const fetchAnomalies = async () => {
     try {
       const res = await fetch("/api/operations");
@@ -60,14 +64,26 @@ export function OperationsClient() {
       if (data.anomalies) {
         setAnomalies(data.anomalies);
       }
-    } catch (err) {
+    } catch {
       toast.error("Failed to load operations queue");
     } finally {
       setLoading(false);
     }
   };
 
-  const resolveAnomaly = async (anomaly: Anomaly, resolutionType: string, reason: string, extraData: any = {}) => {
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void fetchAnomalies();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, []);
+
+  const resolveAnomaly = async (
+    anomaly: Anomaly,
+    resolutionType: string,
+    reason: string,
+    extraData: Record<string, unknown> = {}
+  ) => {
     if (!reason || !reason.trim()) {
       toast.error("An explicit supervisor reason is required for compliance.");
       return;
@@ -95,14 +111,14 @@ export function OperationsClient() {
 
       toast.success("Anomaly resolved and audit recorded");
       setAnomalies((prev) => prev.filter((a) => a.id !== anomaly.id));
-    } catch (err: any) {
-      toast.error(err.message || "Failed to resolve anomaly");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to resolve anomaly");
     } finally {
       setProcessingId(null);
     }
   };
 
-  const pending = anomalies.filter(a => a.status === "pending");
+  const pending = anomalies.filter(a => !a.status || a.status === "pending");
   const missingOutCount = pending.filter(a => a.type === AnomalyType.MISSING_CHECKOUT).length;
   const gpsCount = pending.filter(a => a.type === AnomalyType.OUTSIDE_GEOFENCE).length;
   const faceCount = pending.filter(a => a.type === AnomalyType.FACE_LOW_CONFIDENCE || a.type === AnomalyType.FACE_NOT_REGISTERED).length;
@@ -255,7 +271,15 @@ export function OperationsClient() {
   );
 }
 
-function AnomalyItem({ anomaly, isProcessing, onResolve }: { anomaly: Anomaly, isProcessing: boolean, onResolve: (type: string, reason: string, data?: any) => void }) {
+function AnomalyItem({
+  anomaly,
+  isProcessing,
+  onResolve,
+}: {
+  anomaly: Anomaly;
+  isProcessing: boolean;
+  onResolve: (type: string, reason: string, data?: Record<string, unknown>) => void;
+}) {
   const isMissingOut = anomaly.type === AnomalyType.MISSING_CHECKOUT;
   const isGPS = anomaly.type === AnomalyType.OUTSIDE_GEOFENCE;
   const isFace = anomaly.type === AnomalyType.FACE_LOW_CONFIDENCE || anomaly.type === AnomalyType.FACE_NOT_REGISTERED;
@@ -311,7 +335,9 @@ function AnomalyItem({ anomaly, isProcessing, onResolve }: { anomaly: Anomaly, i
     }
 
     if (activeAction === "custom_checkout") {
-      const datePart = anomaly.data?.checkInTime ? anomaly.data.checkInTime.split('T')[0] : new Date().toISOString().split('T')[0];
+      const datePart = anomaly.data?.checkInTime
+        ? new Date(anomaly.data.checkInTime).toISOString().split("T")[0]
+        : new Date().toISOString().split("T")[0];
       onResolve("suggest_checkout", reasonInput, { checkOutTime: `${datePart}T${customTime}:00Z` });
     } else if (activeAction === "mark_leave") {
       onResolve("mark_leave", reasonInput);
@@ -358,7 +384,7 @@ function AnomalyItem({ anomaly, isProcessing, onResolve }: { anomaly: Anomaly, i
               <div className="flex items-center gap-4 text-xs text-zinc-400 mt-0.5">
                 <span className="flex items-center gap-1 text-zinc-400">
                   <MapPin className="size-3.5 text-zinc-500" />
-                  {anomaly.data?.siteName || "Headquarters"}
+                  {anomaly.data?.siteName || anomaly.data?.site?.name || "Headquarters"}
                 </span>
                 <span className="flex items-center gap-1 text-zinc-400">
                   <Clock className="size-3.5 text-zinc-500" />
@@ -410,7 +436,7 @@ function AnomalyItem({ anomaly, isProcessing, onResolve }: { anomaly: Anomaly, i
                 <label className="text-[11px] text-zinc-400 block mb-1.5 font-semibold">New Status</label>
                 <select 
                   value={customStatus}
-                  onChange={(e) => setCustomStatus(e.target.value as any)}
+                  onChange={(e) => setCustomStatus(e.target.value as "present" | "late" | "absent")}
                   className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500"
                 >
                   <option value="present">Present</option>
@@ -464,7 +490,9 @@ function AnomalyItem({ anomaly, isProcessing, onResolve }: { anomaly: Anomaly, i
                 disabled={isProcessing}
                 className="bg-blue-600 hover:bg-blue-500 text-white font-bold h-8 text-xs px-4 rounded-xl shadow-sm"
                 onClick={() => {
-                  const datePart = anomaly.data?.checkInTime ? anomaly.data.checkInTime.split('T')[0] : new Date().toISOString().split('T')[0];
+                  const datePart = anomaly.data?.checkInTime
+                    ? new Date(anomaly.data.checkInTime).toISOString().split("T")[0]
+                    : new Date().toISOString().split("T")[0];
                   onResolve("suggest_checkout", "Applied standard scheduled shift checkout time", { checkOutTime: `${datePart}T${expectedOut}:00Z` });
                 }}
               >

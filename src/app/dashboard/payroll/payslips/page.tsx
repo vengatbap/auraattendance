@@ -1,4 +1,4 @@
-import { getSession, requireTenantContext } from "@/lib/auth";
+import { getSession, requireActiveTenantContext } from "@/lib/auth";
 import { PermissionService } from "@/modules/permissions/service/permission.service";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
@@ -9,7 +9,7 @@ import { FileText, Printer } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 export default async function PayslipsOverviewPage() {
-  const session = await requireTenantContext();
+  const session = await requireActiveTenantContext();
   if (PermissionService.cannot(session, "payroll.payslip.read")) {
     redirect("/dashboard");
   }

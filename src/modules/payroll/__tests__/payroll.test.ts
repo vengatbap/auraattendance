@@ -66,14 +66,14 @@ describe('Payroll Backend E2E Tests', () => {
       absentDays = 0,
       paidLeaveDays = 0,
       unpaidLeaveDays = 0,
-      allowances = [],
-      deductions = []
+      allowances: Array<{ name: string; amount: string }> = [],
+      deductions: Array<{ name: string; amount: string }> = []
     ) => {
       const mockRun = { id: runId, status: 'DRAFT', payrollPeriodId: periodId, version: 1 };
       const mockPeriod = { id: periodId, periodStart: '2023-10-01', periodEnd: '2023-10-31' };
       
-      vi.mocked(PayrollRunRepository.findById).mockResolvedValue(mockRun as any);
-      vi.mocked(PayrollPeriodRepository.findById).mockResolvedValue(mockPeriod as any);
+      vi.mocked(PayrollRunRepository.findById).mockResolvedValue(mockRun as never);
+      vi.mocked(PayrollPeriodRepository.findById).mockResolvedValue(mockPeriod as never);
       
       db.query.salarySettings.findMany = vi.fn().mockResolvedValue([{
         id: 'sal-1', employeeId: 'emp-1', currency: 'USD', payFrequency: 'MONTHLY',
@@ -125,7 +125,7 @@ describe('Payroll Backend E2E Tests', () => {
     });
 
     it('should enforce zero-hour deduction (Net pay floors at zero)', async () => {
-      setupMocks('3000.00', '0.00', 0, 0, 20, 0, 0, [], [{ name: 'Penalty', amount: '4000.00' }] as any); 
+      setupMocks('3000.00', '0.00', 0, 0, 20, 0, 0, [], [{ name: 'Penalty', amount: '4000.00' }]); 
       // Absent 20 days. Unpaid deduction 3000. Gross = 0. Fixed deduction 4000. Net should floor at 0.
       await PayrollEngine.calculateRun(orgId, runId, userId);
       expect(PayrollItemRepository.insertBatch).toHaveBeenCalledWith(orgId, runId, expect.arrayContaining([
@@ -143,7 +143,7 @@ describe('Payroll Backend E2E Tests', () => {
     });
     
     it('should calculate fixed allowances correctly', async () => {
-      setupMocks('3000.00', '0.00', 20, 0, 0, 0, 0, [{ name: 'Bonus', amount: '500.00' }] as any, []);
+      setupMocks('3000.00', '0.00', 20, 0, 0, 0, 0, [{ name: 'Bonus', amount: '500.00' }], []);
       await PayrollEngine.calculateRun(orgId, runId, userId);
       expect(PayrollItemRepository.insertBatch).toHaveBeenCalledWith(orgId, runId, expect.arrayContaining([
         expect.objectContaining({ allowanceAmount: '500.00', grossPay: '3500.00' })
@@ -153,24 +153,24 @@ describe('Payroll Backend E2E Tests', () => {
 
   describe('State Machine Transitions', () => {
     it('should transition Create Period -> DRAFT (implicit by initial creation)', async () => {
-      vi.mocked(PayrollPeriodRepository.create).mockResolvedValue({ id: periodId, status: 'DRAFT' } as any);
+      vi.mocked(PayrollPeriodRepository.create).mockResolvedValue({ id: periodId, status: 'DRAFT' } as never);
       const period = await PayrollService.createPeriod(orgId, userId, { name: 'P1', periodStart: '2023-10-01', periodEnd: '2023-10-31' });
       expect(period.status).toBe('DRAFT');
     });
 
     it('should transition Create Run -> DRAFT', async () => {
-      vi.mocked(PayrollPeriodRepository.findById).mockResolvedValue({ id: periodId } as any);
-      vi.mocked(PayrollRunRepository.findByPeriodId).mockResolvedValue(null as any);
-      vi.mocked(PayrollRunRepository.create).mockResolvedValue({ id: runId, status: 'DRAFT' } as any);
+      vi.mocked(PayrollPeriodRepository.findById).mockResolvedValue({ id: periodId } as never);
+      vi.mocked(PayrollRunRepository.findByPeriodId).mockResolvedValue(null as never);
+      vi.mocked(PayrollRunRepository.create).mockResolvedValue({ id: runId, status: 'DRAFT' } as never);
       const run = await PayrollService.createRun(orgId, periodId, userId);
       expect(run.status).toBe('DRAFT');
     });
 
     it('should transition Calculate Run -> CALCULATING then REVIEW', async () => {
       vi.mocked(PayrollRunRepository.findById)
-        .mockResolvedValueOnce({ id: runId, status: 'DRAFT', payrollPeriodId: periodId, version: 1 } as any)
-        .mockResolvedValueOnce({ id: runId, status: 'CALCULATING', payrollPeriodId: periodId, version: 2 } as any);
-      vi.mocked(PayrollPeriodRepository.findById).mockResolvedValue({ id: periodId } as any);
+        .mockResolvedValueOnce({ id: runId, status: 'DRAFT', payrollPeriodId: periodId, version: 1 } as never)
+        .mockResolvedValueOnce({ id: runId, status: 'CALCULATING', payrollPeriodId: periodId, version: 2 } as never);
+      vi.mocked(PayrollPeriodRepository.findById).mockResolvedValue({ id: periodId } as never);
       db.query.salarySettings.findMany = vi.fn().mockResolvedValue([]);
       
       await expect(PayrollEngine.calculateRun(orgId, runId, userId)).rejects.toThrow('No active salary configurations found.');
@@ -179,83 +179,83 @@ describe('Payroll Backend E2E Tests', () => {
 
     it('should revert Calculate Run to DRAFT on error', async () => {
       vi.mocked(PayrollRunRepository.findById)
-        .mockResolvedValueOnce({ id: runId, status: 'DRAFT', payrollPeriodId: periodId, version: 1 } as any)
-        .mockResolvedValueOnce({ id: runId, status: 'CALCULATING', payrollPeriodId: periodId, version: 2 } as any);
-      vi.mocked(PayrollPeriodRepository.findById).mockResolvedValue({ id: periodId } as any);
+        .mockResolvedValueOnce({ id: runId, status: 'DRAFT', payrollPeriodId: periodId, version: 1 } as never)
+        .mockResolvedValueOnce({ id: runId, status: 'CALCULATING', payrollPeriodId: periodId, version: 2 } as never);
+      vi.mocked(PayrollPeriodRepository.findById).mockResolvedValue({ id: periodId } as never);
       db.query.salarySettings.findMany = vi.fn().mockResolvedValue([]); // throws error
       
       try {
         await PayrollEngine.calculateRun(orgId, runId, userId);
-      } catch (e) {}
+      } catch {}
       expect(PayrollRunRepository.updateStatus).toHaveBeenCalledWith(runId, orgId, 2, 'DRAFT', userId);
     });
 
     it('should transition Approve Run (REVIEW -> APPROVED)', async () => {
-      vi.mocked(PayrollRunRepository.findById).mockResolvedValue({ id: runId, status: 'REVIEW', payrollPeriodId: periodId, version: 1 } as any);
-      vi.mocked(PayrollRunRepository.updateStatus).mockResolvedValue({ id: runId, status: 'APPROVED' } as any);
+      vi.mocked(PayrollRunRepository.findById).mockResolvedValue({ id: runId, status: 'REVIEW', payrollPeriodId: periodId, version: 1 } as never);
+      vi.mocked(PayrollRunRepository.updateStatus).mockResolvedValue({ id: runId, status: 'APPROVED' } as never);
       const run = await PayrollService.approveRun(orgId, runId, userId);
       expect(run.status).toBe('APPROVED');
     });
 
     it('should fail Approve Run if not REVIEW', async () => {
-      vi.mocked(PayrollRunRepository.findById).mockResolvedValue({ id: runId, status: 'DRAFT' } as any);
+      vi.mocked(PayrollRunRepository.findById).mockResolvedValue({ id: runId, status: 'DRAFT' } as never);
       await expect(PayrollService.approveRun(orgId, runId, userId)).rejects.toThrow('Only REVIEW runs can be approved');
     });
 
     it('should transition Pay Run (APPROVED -> PAID)', async () => {
-      vi.mocked(PayrollRunRepository.findById).mockResolvedValue({ id: runId, status: 'APPROVED', payrollPeriodId: periodId, version: 1 } as any);
-      vi.mocked(PayrollRunRepository.updateStatus).mockResolvedValue({ id: runId, status: 'PAID' } as any);
+      vi.mocked(PayrollRunRepository.findById).mockResolvedValue({ id: runId, status: 'APPROVED', payrollPeriodId: periodId, version: 1 } as never);
+      vi.mocked(PayrollRunRepository.updateStatus).mockResolvedValue({ id: runId, status: 'PAID' } as never);
       const run = await PayrollService.payRun(orgId, runId, userId);
       expect(run.status).toBe('PAID');
     });
 
     it('should fail Pay Run if not APPROVED', async () => {
-      vi.mocked(PayrollRunRepository.findById).mockResolvedValue({ id: runId, status: 'REVIEW' } as any);
+      vi.mocked(PayrollRunRepository.findById).mockResolvedValue({ id: runId, status: 'REVIEW' } as never);
       await expect(PayrollService.payRun(orgId, runId, userId)).rejects.toThrow('Only APPROVED runs can be marked as PAID');
     });
 
     it('should transition Lock Run (PAID -> LOCKED)', async () => {
-      vi.mocked(PayrollRunRepository.findById).mockResolvedValue({ id: runId, status: 'PAID', payrollPeriodId: periodId, version: 1 } as any);
-      vi.mocked(PayrollPeriodRepository.findById).mockResolvedValue({ id: periodId, periodStart: '2023-10-01', periodEnd: '2023-10-31' } as any);
+      vi.mocked(PayrollRunRepository.findById).mockResolvedValue({ id: runId, status: 'PAID', payrollPeriodId: periodId, version: 1 } as never);
+      vi.mocked(PayrollPeriodRepository.findById).mockResolvedValue({ id: periodId, periodStart: '2023-10-01', periodEnd: '2023-10-31' } as never);
       vi.mocked(PayrollItemRepository.findByRunId).mockResolvedValue([]);
-      vi.mocked(PayrollRunRepository.updateStatus).mockResolvedValue({ id: runId, status: 'LOCKED' } as any);
+      vi.mocked(PayrollRunRepository.updateStatus).mockResolvedValue({ id: runId, status: 'LOCKED' } as never);
       
       const run = await PayrollService.lockRun(orgId, runId, userId);
       expect(run.status).toBe('LOCKED');
     });
 
     it('should fail Lock Run if not PAID', async () => {
-      vi.mocked(PayrollRunRepository.findById).mockResolvedValue({ id: runId, status: 'APPROVED' } as any);
+      vi.mocked(PayrollRunRepository.findById).mockResolvedValue({ id: runId, status: 'APPROVED' } as never);
       await expect(PayrollService.lockRun(orgId, runId, userId)).rejects.toThrow('Only PAID runs can be locked');
     });
     
     it('should validate immutability of LOCKED runs', async () => {
-      vi.mocked(PayrollRunRepository.findById).mockResolvedValue({ id: runId, status: 'LOCKED' } as any);
+      vi.mocked(PayrollRunRepository.findById).mockResolvedValue({ id: runId, status: 'LOCKED' } as never);
       await expect(PayrollEngine.calculateRun(orgId, runId, userId)).rejects.toThrow('Can only calculate DRAFT or CALCULATING runs.');
     });
   });
 
   describe('Tenant Isolation (Cross-tenant data leakage)', () => {
     it('should fail Create Run if period belongs to different org (mock returns null)', async () => {
-      vi.mocked(PayrollPeriodRepository.findById).mockResolvedValue(null as any);
+      vi.mocked(PayrollPeriodRepository.findById).mockResolvedValue(null as never);
       await expect(PayrollService.createRun(orgId, periodId, userId)).rejects.toThrow('Payroll period not found');
     });
     
     it('should enforce org checks when approving runs', async () => {
-      vi.mocked(PayrollRunRepository.findById).mockResolvedValue(null as any);
+      vi.mocked(PayrollRunRepository.findById).mockResolvedValue(null as never);
       await expect(PayrollService.approveRun(orgId, runId, userId)).rejects.toThrow('Run not found');
     });
     
     it('should enforce org checks when paying runs', async () => {
-      vi.mocked(PayrollRunRepository.findById).mockResolvedValue(null as any);
+      vi.mocked(PayrollRunRepository.findById).mockResolvedValue(null as never);
       await expect(PayrollService.payRun(orgId, runId, userId)).rejects.toThrow('Run not found');
     });
     
     it('should pass correct organizationId to PayslipRepository on Lock Run', async () => {
-      vi.mocked(PayrollRunRepository.findById).mockResolvedValue({ id: runId, status: 'PAID', payrollPeriodId: periodId, version: 1 } as any);
-      vi.mocked(PayrollPeriodRepository.findById).mockResolvedValue({ id: periodId, periodStart: '2023-10-01', periodEnd: '2023-10-31' } as any);
+      vi.mocked(PayrollRunRepository.findById).mockResolvedValue({ id: runId, status: 'PAID', payrollPeriodId: periodId, version: 1 } as never);
+      vi.mocked(PayrollPeriodRepository.findById).mockResolvedValue({ id: periodId, periodStart: '2023-10-01', periodEnd: '2023-10-31' } as never);
       vi.mocked(PayrollItemRepository.findByRunId).mockResolvedValue([
-        { id: 'item-1', employeeId: 'emp-1', grossPay: '1000.00', deductionAmount: '100.00', netPay: '900.00', calculationSnapshot: {} } as any
+        { id: 'item-1', employeeId: 'emp-1', grossPay: '1000.00', deductionAmount: '100.00', netPay: '900.00', calculationSnapshot: {} } as never
       ]);
       await PayrollService.lockRun(orgId, runId, userId);
       expect(PayslipRepository.insertBatch).toHaveBeenCalledWith(orgId, runId, expect.arrayContaining([
@@ -264,7 +264,7 @@ describe('Payroll Backend E2E Tests', () => {
     });
 
     it('should fail Calculate Run if run belongs to different org', async () => {
-      vi.mocked(PayrollRunRepository.findById).mockResolvedValue(null as any);
+      vi.mocked(PayrollRunRepository.findById).mockResolvedValue(null as never);
       await expect(PayrollEngine.calculateRun('wrong-org', runId, userId)).rejects.toThrow('Payroll run not found.');
     });
   });

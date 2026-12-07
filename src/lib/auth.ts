@@ -5,20 +5,49 @@ import type { SessionPayload, UserRole } from "@/types";
 import type { JWTPayload } from "jose";
 import { AppError } from "@/lib/errors";
 
-const secretKey = process.env.JWT_SECRET || "your-super-secret-jwt-key";
-const key = new TextEncoder().encode(secretKey);
+const DEV_FALLBACK_SECRET = "dev-only-insecure-jwt-secret-change-before-production";
+
+function getJwtSecretKey(): Uint8Array {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("FATAL: JWT_SECRET environment variable must be set in production.");
+    }
+    return new TextEncoder().encode(DEV_FALLBACK_SECRET);
+  }
+  if (process.env.NODE_ENV === "production" && secret.length < 32) {
+    throw new Error("FATAL: JWT_SECRET must be at least 32 characters in production.");
+  }
+  return new TextEncoder().encode(secret);
+}
 
 export async function encrypt(payload: SessionPayload) {
   return await new SignJWT(payload as unknown as JWTPayload)
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setExpirationTime("24h")
-    .sign(key);
+    .sign(getJwtSecretKey());
+}
+
+export async function signKioskToken(payload: {
+  organizationId: string;
+  kioskId: string;
+  allowedSiteId?: string;
+}) {
+  return await new SignJWT({
+    ...payload,
+    type: "kiosk",
+  })
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuedAt()
+    .setExpirationTime("12h")
+    .sign(getJwtSecretKey());
 }
 
 export async function decrypt(input: string): Promise<SessionPayload | null> {
+  if (!input) return null;
   try {
-    const { payload } = await jwtVerify(input, key, {
+    const { payload } = await jwtVerify(input, getJwtSecretKey(), {
       algorithms: ["HS256"],
     });
     return payload as unknown as SessionPayload;
@@ -49,7 +78,13 @@ export async function loginSession(
 
 export async function logoutSession() {
   const cookieStore = await cookies();
-  cookieStore.set(SESSION_COOKIE_NAME, "", { expires: new Date(0), path: "/" });
+  cookieStore.set(SESSION_COOKIE_NAME, "", {
+    expires: new Date(0),
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+  });
 }
 
 export async function getSession() {
@@ -71,17 +106,40 @@ export function getTenantId(session: SessionPayload | null | undefined): string 
   return session.organizationId || null;
 }
 
+/**
+ * Resolves an active tenant context for either a normal tenant user
+ * OR a platform operator currently inside an audited Support Mode session.
+ */
+export async function requireActiveTenantContext() {
+  const session = await getSession();
+  if (!session || !session.userId) {
+    throw new AppError("Unauthorized", 401, "UNAUTHORIZED");
+  }
+
+  const tenantId = getTenantId(session);
+  if (!tenantId) {
+    if (session.isPlatformUser) {
+      throw new AppError("Platform user cannot act as a tenant without Support Mode", 403, "FORBIDDEN");
+    }
+    throw new AppError("Tenant context required", 403, "FORBIDDEN");
+  }
+
+  return {
+    ...session,
+    organizationId: tenantId,
+  } as SessionPayload & { organizationId: string };
+}
+
 export async function requireTenantContext() {
   const session = await getSession();
   if (!session || !session.userId) {
     throw new AppError("Unauthorized", 401, "UNAUTHORIZED");
   }
-  
-  // A platform user MUST use requirePlatformTenantAccess for support operations
-  // They are NOT a regular tenant user and must not pass this check.
+
+  // A platform user MUST use requirePlatformTenantAccess or requireActiveTenantContext for support operations
   if (session.isPlatformUser) {
     if (session.supportTenantId) {
-       throw new AppError("Platform user must use requirePlatformTenantAccess to act as tenant", 403, "FORBIDDEN");
+      throw new AppError("Platform user must use requirePlatformTenantAccess to act as tenant", 403, "FORBIDDEN");
     }
     throw new AppError("Platform user cannot act as a tenant", 403, "FORBIDDEN");
   }
@@ -89,7 +147,7 @@ export async function requireTenantContext() {
   if (!session.organizationId) {
     throw new AppError("Tenant context required", 403, "FORBIDDEN");
   }
-  
+
   return session as SessionPayload & { organizationId: string };
 }
 
@@ -98,11 +156,11 @@ export async function requirePlatformAccess() {
   if (!session || !session.userId) {
     throw new AppError("Unauthorized", 401, "UNAUTHORIZED");
   }
-  
+
   if (!session.isPlatformUser) {
     throw new AppError("Platform access required", 403, "FORBIDDEN");
   }
-  
+
   return session as SessionPayload & { isPlatformUser: true };
 }
 
@@ -111,16 +169,16 @@ export async function requirePlatformTenantAccess() {
   if (!session || !session.userId) {
     throw new AppError("Unauthorized", 401, "UNAUTHORIZED");
   }
-  
+
   if (!session.isPlatformUser) {
     throw new AppError("Platform access required", 403, "FORBIDDEN");
   }
-  
+
   if (!session.supportTenantId) {
     throw new AppError("Support tenant context required", 403, "FORBIDDEN");
   }
-  
-  return session as SessionPayload & { isPlatformUser: true, supportTenantId: string };
+
+  return session as SessionPayload & { isPlatformUser: true; supportTenantId: string };
 }
 
 export async function enterSupportSession(tenantId: string) {

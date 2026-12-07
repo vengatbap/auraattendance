@@ -1,24 +1,38 @@
 import { NextRequest } from "next/server";
-import { getSession } from "@/lib/auth";
+import { getSession, getTenantId } from "@/lib/auth";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 import bcrypt from "bcryptjs";
-import { and, eq, ne, isNull } from "drizzle-orm";
+import { and, eq, ne, isNull, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { PermissionService } from "@/lib/rbac";
+import { AuditService } from "@/modules/audit/service/audit.service";
 import { createApiResponse } from "@/lib/api-response";
 
 const CreateAdminSchema = z.object({
   email: z.string().email(),
   name: z.string().min(2),
-  password: z.string().min(6),
+  password: z.string().min(8),
   role: z.enum(["admin", "manager", "viewer"]).default("admin"),
 });
+
+const safeUserColumns = {
+  id: users.id,
+  organizationId: users.organizationId,
+  email: users.email,
+  name: users.name,
+  role: users.role,
+  isPlatformUser: users.isPlatformUser,
+  createdAt: users.createdAt,
+  updatedAt: users.updatedAt,
+  version: users.version,
+};
 
 export async function GET() {
   try {
     const session = await getSession();
-    if (!session || !session.organizationId) {
+    const tenantId = getTenantId(session);
+    if (!session || (!tenantId && !session.isPlatformUser)) {
       return createApiResponse({
         success: false,
         message: "Unauthorized",
@@ -34,16 +48,14 @@ export async function GET() {
       });
     }
 
-    // Enforce tenant boundary unless platform operator
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const conditions: any[] = [isNull(users.deletedAt)];
-    if (!session.isPlatformUser) {
-      conditions.push(eq(users.organizationId, session.organizationId));
-      conditions.push(ne(users.role, "super_admin"));
+    const conditions: SQL[] = [isNull(users.deletedAt)];
+    if (tenantId) {
+      conditions.push(eq(users.organizationId, tenantId));
+      conditions.push(ne(users.isPlatformUser, true));
     }
 
     const admins = await db
-      .select()
+      .select(safeUserColumns)
       .from(users)
       .where(and(...conditions));
 
@@ -65,7 +77,8 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   try {
     const session = await getSession();
-    if (!session || !session.organizationId) {
+    const tenantId = getTenantId(session);
+    if (!session || !tenantId) {
       return createApiResponse({
         success: false,
         message: "Unauthorized",
@@ -95,9 +108,8 @@ export async function POST(req: NextRequest) {
 
     const { email, name, password, role } = result.data;
 
-    // Check if user already exists globally
     const [existingAdmin] = await db
-      .select()
+      .select({ id: users.id })
       .from(users)
       .where(eq(users.email, email))
       .limit(1);
@@ -110,18 +122,29 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Hash password
-    const passwordHash = await bcrypt.hash(password, 10);
+    const passwordHash = await bcrypt.hash(password, 12);
 
-    // Create user bound to organizationId (except if global super admin creating organization-less user)
-    const [newAdmin] = await db.insert(users).values({
-      email,
-      name,
-      passwordHash,
-      role,
-      organizationId: session.isPlatformUser ? null : session.organizationId,
-      version: 1,
-    }).returning();
+    const [newAdmin] = await db
+      .insert(users)
+      .values({
+        email,
+        name,
+        passwordHash,
+        role,
+        organizationId: tenantId,
+        isPlatformUser: false,
+        version: 1,
+      })
+      .returning(safeUserColumns);
+
+    await AuditService.log({
+      organizationId: tenantId,
+      userId: session.userId,
+      action: "ADMIN_CREATED",
+      entity: "users",
+      entityId: newAdmin.id,
+      details: { email: newAdmin.email, role: newAdmin.role },
+    });
 
     return createApiResponse({
       success: true,

@@ -64,7 +64,7 @@ export class LeaveBalanceRepository {
    * Transactional update of a leave balance with optimistic version check.
    */
   static async updateBalance(
-    dbClient: Parameters<Parameters<typeof db.transaction>[0]>[0], 
+    dbClient: typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0], 
     id: string, 
     expectedVersion: number, 
     updates: Partial<NewLeaveBalance>

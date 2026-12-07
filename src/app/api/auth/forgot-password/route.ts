@@ -30,13 +30,21 @@ export async function POST(req: Request) {
       }
 
       const token = await authService.forgotPassword(email);
-      // Simulate email dispatch
-      const resetLink = token ? `${new URL(req.url).origin}/reset-password?token=${token}` : null;
+
+      // Never return reset tokens or links in HTTP responses to prevent account takeover.
+      // Dispatch via configured email provider; only log token locally in non-production development.
+      if (token && process.env.NODE_ENV === "development") {
+        const baseUrl = process.env.NEXT_PUBLIC_APP_URL || new URL(req.url).origin;
+        logger.info("Password reset token generated (development only)", {
+          email,
+          resetUrl: `${baseUrl}/reset-password?token=${token}`,
+        });
+      }
 
       return createApiResponse({
         success: true,
         message: "If the email exists, a password reset link has been dispatched.",
-        data: resetLink ? { resetLink } : null,
+        data: null,
       });
     } catch (err: unknown) {
       const error = err as Error;

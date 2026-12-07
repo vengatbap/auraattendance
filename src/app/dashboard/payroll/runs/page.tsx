@@ -1,4 +1,4 @@
-import { getSession } from "@/lib/auth";
+import { getSession, getTenantId } from "@/lib/auth";
 import { PermissionService } from "@/modules/permissions/service/permission.service";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
@@ -8,12 +8,13 @@ import Link from "next/link";
 
 export default async function PayRunsPage() {
   const session = await getSession();
-  if (!session || PermissionService.cannot(session, "payroll.read")) {
+  const tenantId = getTenantId(session);
+  if (!session || !tenantId || PermissionService.cannot(session, "payroll.read")) {
     redirect("/dashboard");
   }
 
   const periods = await db.query.payrollPeriods.findMany({
-    where: eq(payrollPeriods.organizationId, session.organizationId!),
+    where: eq(payrollPeriods.organizationId, tenantId),
     orderBy: [desc(payrollPeriods.periodStart)],
     with: {
       runs: true,

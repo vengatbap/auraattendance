@@ -3,7 +3,7 @@ import { db } from "@/db";
 import { faceProfiles, employees } from "@/db/schema";
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { getSession } from "@/lib/auth";
+import { getSession, getTenantId } from "@/lib/auth";
 import { AuditService } from "@/modules/audit/service/audit.service";
 import { logger } from "@/lib/logger";
 import { PermissionService } from "@/lib/rbac";
@@ -31,7 +31,8 @@ export async function POST(req: NextRequest) {
   return logger.track("POST /api/faces/register", async () => {
     try {
       const session = await getSession();
-      if (!session || !session.organizationId) {
+      const tenantId = getTenantId(session);
+      if (!session || !tenantId) {
         return createApiResponse({
           success: false,
           message: "Unauthorized",
@@ -49,7 +50,7 @@ export async function POST(req: NextRequest) {
       }
 
       // Verify feature flag
-      const isFeatureEnabled = await FeatureService.isEnabled(session.organizationId, FeatureRegistry.FACE);
+      const isFeatureEnabled = await FeatureService.isEnabled(tenantId, FeatureRegistry.FACE);
       if (!isFeatureEnabled) {
         return createApiResponse({
           success: false,
@@ -88,7 +89,7 @@ export async function POST(req: NextRequest) {
         .where(
           and(
             eq(employees.id, employeeId),
-            eq(employees.organizationId, session.organizationId),
+            eq(employees.organizationId, tenantId),
             isNull(employees.deletedAt)
           )
         )
@@ -106,7 +107,7 @@ export async function POST(req: NextRequest) {
       const otherProfiles = await db
         .select()
         .from(faceProfiles)
-        .where(eq(faceProfiles.organizationId, session.organizationId));
+        .where(eq(faceProfiles.organizationId, tenantId));
 
       for (const profile of otherProfiles) {
         if (profile.employeeId === employeeId) continue;
@@ -126,7 +127,7 @@ export async function POST(req: NextRequest) {
         .where(
           and(
             eq(faceProfiles.employeeId, employeeId),
-            eq(faceProfiles.organizationId, session.organizationId)
+            eq(faceProfiles.organizationId, tenantId)
           )
         );
 
@@ -134,7 +135,7 @@ export async function POST(req: NextRequest) {
       const [newProfile] = await db
         .insert(faceProfiles)
         .values({
-          organizationId: session.organizationId,
+          organizationId: tenantId,
           employeeId,
           embedding: descriptor,
           isActive: true,
@@ -144,7 +145,7 @@ export async function POST(req: NextRequest) {
 
       // Audit Log
       await AuditService.log({
-        organizationId: session.organizationId,
+        organizationId: tenantId,
         userId: session.userId,
         action: "register_biometrics",
         entity: "employee",
@@ -174,7 +175,8 @@ export async function GET(req: NextRequest) {
   return logger.track("GET /api/faces/register", async () => {
     try {
       const session = await getSession();
-      if (!session || !session.organizationId) {
+      const tenantId = getTenantId(session);
+      if (!session || !tenantId) {
         return createApiResponse({
           success: false,
           message: "Unauthorized",
@@ -205,7 +207,7 @@ export async function GET(req: NextRequest) {
         .where(
           and(
             eq(faceProfiles.employeeId, employeeId),
-            eq(faceProfiles.organizationId, session.organizationId)
+            eq(faceProfiles.organizationId, tenantId)
           )
         )
         .limit(1);
@@ -238,7 +240,8 @@ export async function DELETE(req: NextRequest) {
   return logger.track("DELETE /api/faces/register", async () => {
     try {
       const session = await getSession();
-      if (!session || !session.organizationId) {
+      const tenantId = getTenantId(session);
+      if (!session || !tenantId) {
         return createApiResponse({
           success: false,
           message: "Unauthorized",
@@ -268,13 +271,13 @@ export async function DELETE(req: NextRequest) {
         .where(
           and(
             eq(faceProfiles.employeeId, employeeId),
-            eq(faceProfiles.organizationId, session.organizationId)
+            eq(faceProfiles.organizationId, tenantId)
           )
         );
 
       // Audit Log
       await AuditService.log({
-        organizationId: session.organizationId,
+        organizationId: tenantId,
         userId: session.userId,
         action: "delete_biometrics",
         entity: "employee",

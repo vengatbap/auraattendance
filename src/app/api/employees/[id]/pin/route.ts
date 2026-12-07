@@ -1,27 +1,63 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireTenantContext } from "@/lib/auth";
+import { requireActiveTenantContext } from "@/lib/auth";
+import { PermissionService } from "@/lib/rbac";
+import { AuditService } from "@/modules/audit/service/audit.service";
 import { db } from "@/db";
-import { attendanceCredentials } from "@/db/schema";
-import { eq, and } from "drizzle-orm";
-import * as bcrypt from "bcrypt";
+import { attendanceCredentials, employees } from "@/db/schema";
+import { eq, and, isNull } from "drizzle-orm";
+import bcrypt from "bcryptjs";
+import { z } from "zod";
+import { AppError } from "@/lib/errors";
 
+const PinSchema = z.object({
+  pin: z.string().regex(/^\d{4,8}$/, "PIN must be 4 to 8 digits").optional(),
+  enabled: z.boolean().optional(),
+});
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
-    const { organizationId, userId, role } = await requireTenantContext();
+    const session = await requireActiveTenantContext();
+
+    if (PermissionService.cannot(session, "employee.update")) {
+      return NextResponse.json({ error: "Forbidden: insufficient permissions" }, { status: 403 });
+    }
+
     const { id: employeeId } = await params;
     const body = await req.json();
-    const { pin, enabled } = body;
+    const parsed = PinSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json({ error: "Invalid PIN payload", details: parsed.error.flatten().fieldErrors }, { status: 400 });
+    }
 
-    // TODO: use permission service
-    if (role !== "super_admin" && role !== "admin") {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
+    const { pin, enabled } = parsed.data;
+
+    // Verify employee exists and belongs to the active tenant
+    const [employee] = await db
+      .select({ id: employees.id })
+      .from(employees)
+      .where(
+        and(
+          eq(employees.id, employeeId),
+          eq(employees.organizationId, session.organizationId),
+          isNull(employees.deletedAt)
+        )
+      )
+      .limit(1);
+
+    if (!employee) {
+      return NextResponse.json({ error: "Employee not found" }, { status: 404 });
     }
 
     const [existing] = await db
       .select()
       .from(attendanceCredentials)
-      .where(and(eq(attendanceCredentials.organizationId, organizationId), eq(attendanceCredentials.employeeId, employeeId)));
+      .where(
+        and(
+          eq(attendanceCredentials.organizationId, session.organizationId),
+          eq(attendanceCredentials.employeeId, employeeId)
+        )
+      )
+      .limit(1);
 
     let pinHash = existing?.pinHash;
     if (pin) {
@@ -29,7 +65,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     }
 
     if (existing) {
-      await db.update(attendanceCredentials)
+      await db
+        .update(attendanceCredentials)
         .set({
           pinHash,
           enabled: enabled !== undefined ? enabled : existing.enabled,
@@ -43,16 +80,27 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         return NextResponse.json({ error: "PIN is required for new credential" }, { status: 400 });
       }
       await db.insert(attendanceCredentials).values({
-        organizationId,
+        organizationId: session.organizationId,
         employeeId,
         pinHash,
         enabled: enabled !== undefined ? enabled : true,
       });
     }
 
+    await AuditService.log({
+      organizationId: session.organizationId,
+      userId: session.userId,
+      action: existing ? "EMPLOYEE_PIN_UPDATED" : "EMPLOYEE_PIN_CREATED",
+      entity: "attendance_credentials",
+      entityId: employeeId,
+      details: { pinChanged: Boolean(pin), enabled: enabled ?? existing?.enabled ?? true },
+    });
+
     return NextResponse.json({ success: true });
   } catch (err: unknown) {
-    const error = err as Error;
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    if (err instanceof AppError) {
+      return NextResponse.json({ error: err.message }, { status: err.statusCode });
+    }
+    return NextResponse.json({ error: "Failed to update employee PIN" }, { status: 500 });
   }
 }

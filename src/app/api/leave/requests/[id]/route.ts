@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { getSession } from "@/lib/auth";
+import { getSession, getTenantId } from "@/lib/auth";
 import { LeaveRequestRepository } from "@/modules/leave/repository/leave-request.repository";
 import { logger } from "@/lib/logger";
 import { PermissionService } from "@/lib/rbac";
@@ -11,7 +11,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   return logger.track(`GET /api/leave/requests/${resolvedParams.id}`, async () => {
     try {
       const session = await getSession();
-      if (!session || !session.organizationId) {
+      const tenantId = getTenantId(session);
+      if (!session || !tenantId) {
         return createApiResponse({ success: false, message: "Unauthorized", status: 401 });
       }
 
@@ -19,7 +20,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
         return createApiResponse({ success: false, message: "Forbidden", status: 403 });
       }
 
-      const request = await LeaveRequestRepository.findById(resolvedParams.id, session.organizationId);
+      const request = await LeaveRequestRepository.findById(resolvedParams.id, tenantId);
       if (!request) {
         return createApiResponse({ success: false, message: "Leave request not found", status: 404, errors: { code: "LEAVE_REQUEST_NOT_FOUND" } });
       }

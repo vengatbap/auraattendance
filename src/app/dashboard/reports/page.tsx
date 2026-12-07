@@ -38,7 +38,7 @@ function ReportCard({
   title: string;
   domain: string;
   desc: string;
-  icon: any;
+  icon: React.ComponentType<{ className?: string }>;
   sites: Site[];
   employees: Employee[];
 }) {

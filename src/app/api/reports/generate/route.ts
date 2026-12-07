@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { db } from "@/db";
 import { attendanceLogs, employees, sites } from "@/db/schema";
 import { eq, and, gte, lte } from "drizzle-orm";
-import { getSession } from "@/lib/auth";
+import { getSession, getTenantId } from "@/lib/auth";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
 import { FeatureService, FeatureRegistry } from "@/lib/features";
@@ -10,7 +10,8 @@ import { FeatureService, FeatureRegistry } from "@/lib/features";
 export async function GET(req: NextRequest) {
   try {
     const session = await getSession();
-    if (!session || !session.organizationId) {
+    const tenantId = getTenantId(session);
+    if (!session || !tenantId) {
       return createApiResponse({
         success: false,
         message: "Unauthorized",
@@ -28,7 +29,7 @@ export async function GET(req: NextRequest) {
     }
 
     // Verify feature flag
-    const isFeatureEnabled = await FeatureService.isEnabled(session.organizationId, FeatureRegistry.REPORTS);
+    const isFeatureEnabled = await FeatureService.isEnabled(tenantId, FeatureRegistry.REPORTS);
     if (!isFeatureEnabled) {
       return createApiResponse({
         success: false,
@@ -57,7 +58,7 @@ export async function GET(req: NextRequest) {
         .leftJoin(sites, eq(sites.id, attendanceLogs.siteId))
         .where(
           and(
-            eq(attendanceLogs.organizationId, session.organizationId),
+            eq(attendanceLogs.organizationId, tenantId),
             eq(attendanceLogs.date, date),
             siteId ? eq(attendanceLogs.siteId, siteId) : undefined
           )
@@ -97,7 +98,7 @@ export async function GET(req: NextRequest) {
         .innerJoin(employees, eq(employees.id, attendanceLogs.employeeId))
         .where(
           and(
-            eq(attendanceLogs.organizationId, session.organizationId),
+            eq(attendanceLogs.organizationId, tenantId),
             gte(attendanceLogs.date, startDate),
             lte(attendanceLogs.date, endDate),
             siteId ? eq(attendanceLogs.siteId, siteId) : undefined
@@ -157,7 +158,7 @@ export async function GET(req: NextRequest) {
         .leftJoin(sites, eq(sites.id, attendanceLogs.siteId))
         .where(
           and(
-            eq(attendanceLogs.organizationId, session.organizationId),
+            eq(attendanceLogs.organizationId, tenantId),
             eq(attendanceLogs.date, date)
           )
         );

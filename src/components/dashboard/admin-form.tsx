@@ -57,7 +57,7 @@ export function AdminForm({ initialData, isEdit }: AdminFormProps) {
 
       if (!res.ok) {
         const error = await res.json();
-        throw new Error(error.error || "Failed to save admin");
+        throw new Error(error.message || error.error || "Failed to save admin");
       }
 
       toast.success(isEdit ? "Admin updated successfully" : "Admin created successfully");

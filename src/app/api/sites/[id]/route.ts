@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { getSession } from "@/lib/auth";
+import { getSession, getTenantId } from "@/lib/auth";
 import { siteService } from "@/modules/sites/service/site.service";
 import { logger } from "@/lib/logger";
 import { PermissionService } from "@/lib/rbac";
@@ -13,7 +13,8 @@ export async function GET(
   return logger.track(`GET /api/sites/${id}`, async () => {
     try {
       const session = await getSession();
-      if (!session || !session.organizationId) {
+      const tenantId = getTenantId(session);
+      if (!session || !tenantId) {
         return createApiResponse({
           success: false,
           message: "Unauthorized",
@@ -29,7 +30,7 @@ export async function GET(
         });
       }
 
-      const site = await siteService.getById(id, session.organizationId);
+      const site = await siteService.getById(id, tenantId);
 
       return createApiResponse({
         success: true,
@@ -56,7 +57,8 @@ export async function PUT(
   return logger.track(`PUT /api/sites/${id}`, async () => {
     try {
       const session = await getSession();
-      if (!session || !session.organizationId) {
+      const tenantId = getTenantId(session);
+      if (!session || !tenantId) {
         return createApiResponse({
           success: false,
           message: "Unauthorized",
@@ -73,7 +75,7 @@ export async function PUT(
       }
 
       const body = await req.json();
-      const updated = await siteService.update(id, session.organizationId, body, session.userId);
+      const updated = await siteService.update(id, tenantId, body, session.userId);
 
       return createApiResponse({
         success: true,
@@ -100,7 +102,8 @@ export async function DELETE(
   return logger.track(`DELETE /api/sites/${id}`, async () => {
     try {
       const session = await getSession();
-      if (!session || !session.organizationId) {
+      const tenantId = getTenantId(session);
+      if (!session || !tenantId) {
         return createApiResponse({
           success: false,
           message: "Unauthorized",
@@ -116,7 +119,7 @@ export async function DELETE(
         });
       }
 
-      await siteService.delete(id, session.organizationId, session.userId);
+      await siteService.delete(id, tenantId, session.userId);
 
       return createApiResponse({
         success: true,

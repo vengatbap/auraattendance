@@ -1,9 +1,11 @@
 import { NextRequest } from "next/server";
-import { getSession, decrypt } from "@/lib/auth";
+import { getSession, getTenantId, decrypt } from "@/lib/auth";
 import { logger } from "@/lib/logger";
 import { isAllowed } from "@/lib/rate-limit";
 import { createApiResponse } from "@/lib/api-response";
 import { AttendanceEngine } from "@/modules/attendance-engine";
+
+const ALLOWED_KIOSK_AUTH_METHODS = new Set(["FACE", "PIN"]);
 
 export async function POST(req: NextRequest) {
   const requestId = "req_" + Math.random().toString(16).slice(2, 10);
@@ -26,7 +28,7 @@ export async function POST(req: NextRequest) {
       }
 
       // 2. Parse payload safely
-      let body;
+      let body: Record<string, unknown>;
       try {
         body = await req.json();
       } catch {
@@ -44,17 +46,16 @@ export async function POST(req: NextRequest) {
       let kioskId: string | undefined = undefined;
 
       const session = await getSession();
-      if (session?.organizationId) {
-        trustedOrgId = session.organizationId;
-      } else if (body.kioskToken) {
-        try {
-          const kioskPayload = await decrypt(body.kioskToken);
-          if (kioskPayload && kioskPayload.organizationId) {
-            trustedOrgId = kioskPayload.organizationId;
-            allowedSiteId = kioskPayload.allowedSiteId as string | undefined;
-            kioskId = kioskPayload.kioskId as string | undefined;
-          }
-        } catch {
+      const sessionTenantId = getTenantId(session);
+      if (sessionTenantId) {
+        trustedOrgId = sessionTenantId;
+      } else if (typeof body.kioskToken === "string" && body.kioskToken) {
+        const kioskPayload = await decrypt(body.kioskToken);
+        if (kioskPayload && kioskPayload.organizationId) {
+          trustedOrgId = kioskPayload.organizationId;
+          allowedSiteId = kioskPayload.allowedSiteId as string | undefined;
+          kioskId = kioskPayload.kioskId as string | undefined;
+        } else {
           return createApiResponse({
             success: false,
             requestId,
@@ -73,22 +74,33 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      // 4. Sanitize Input (Zero-Trust boundary: client cannot forge organizationId, punchType, etc.)
+      // 4. Enforce zero-trust authMethod boundary (clients may never self-assert SUPERVISOR or faceMatchPassed)
+      const requestedMethod = typeof body.authMethod === "string" ? body.authMethod.toUpperCase() : "FACE";
+      if (!ALLOWED_KIOSK_AUTH_METHODS.has(requestedMethod)) {
+        return createApiResponse({
+          success: false,
+          requestId,
+          message: "Forbidden: unsupported authentication method for kiosk punch",
+          status: 403,
+        });
+      }
+
       const input = {
-        clientEventId: body.clientEventId,
-        kioskToken: body.kioskToken,
-        employeeCode: body.employeeCode,
-        descriptor: body.descriptor,
-        photoUrl: body.photoUrl,
-        latitude: body.latitude,
-        longitude: body.longitude,
-        deviceInfo: body.deviceInfo,
-        browser: body.browser,
-        capturedAt: body.capturedAt || new Date().toISOString(),
-        isOffline: body.isOffline ?? false,
-        authMethod: body.authMethod || "FACE",
-        pin: body.pin,
-        faceMatchPassed: body.faceMatchPassed,
+        clientEventId: typeof body.clientEventId === "string" ? body.clientEventId : "",
+        kioskToken: typeof body.kioskToken === "string" ? body.kioskToken : undefined,
+        employeeCode: typeof body.employeeCode === "string" ? body.employeeCode : undefined,
+        descriptor: Array.isArray(body.descriptor) ? (body.descriptor as number[]) : undefined,
+        photoUrl: typeof body.photoUrl === "string" ? body.photoUrl : undefined,
+        latitude: typeof body.latitude === "number" ? body.latitude : undefined,
+        longitude: typeof body.longitude === "number" ? body.longitude : undefined,
+        deviceInfo: typeof body.deviceInfo === "string" ? body.deviceInfo : undefined,
+        browser: typeof body.browser === "string" ? body.browser : undefined,
+        capturedAt: typeof body.capturedAt === "string" ? body.capturedAt : new Date().toISOString(),
+        isOffline: Boolean(body.isOffline ?? false),
+        authMethod: requestedMethod as "FACE" | "PIN",
+        pin: typeof body.pin === "string" ? body.pin : undefined,
+        // Never trust client-supplied faceMatchPassed over HTTP; descriptor must be verified server-side
+        faceMatchPassed: false,
       };
 
       if (!input.clientEventId) {
@@ -118,7 +130,7 @@ export async function POST(req: NextRequest) {
           requestId,
           message: result.errorMessage || "Punch rejected by policy engine",
           data: result,
-          status: 400, // Policy rejection returns success: false with 400 payload
+          status: 400,
         });
       }
 
@@ -134,7 +146,7 @@ export async function POST(req: NextRequest) {
       return createApiResponse({
         success: false,
         requestId,
-        message: error.message || "Failed to process punch request",
+        message: "Failed to process punch request",
         status: 500,
       });
     }

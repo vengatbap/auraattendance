@@ -4,10 +4,18 @@ import { ReactNode } from "react";
 import { Bell, Search, Shield, Building2, LogOut } from "lucide-react";
 import { UserMenu } from "./user-menu";
 
+interface AppTopbarUser {
+  name: string;
+  email: string;
+  role: string;
+  isPlatformUser?: boolean;
+  supportTenantId?: string | null;
+}
+
 interface AppTopbarProps {
   title: string;
   subtitle?: string;
-  user: any;
+  user: AppTopbarUser;
   isSupportMode?: boolean;
 }
 

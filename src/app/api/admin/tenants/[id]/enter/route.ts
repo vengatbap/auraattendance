@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
-import { enterSupportSession } from "@/lib/auth";
+import { enterSupportSession, getSession } from "@/lib/auth";
 import { AuditService } from "@/modules/audit/service/audit.service";
-import { getSession } from "@/lib/auth";
+import { db } from "@/db";
+import { organizations } from "@/db/schema";
+import { eq } from "drizzle-orm";
+import { z } from "zod";
+
+const uuidSchema = z.string().uuid();
 
 export async function POST(
   req: Request,
@@ -14,15 +19,29 @@ export async function POST(
     }
 
     const { id } = await params;
+    if (!uuidSchema.safeParse(id).success) {
+      return NextResponse.json({ error: "Invalid tenant identifier" }, { status: 400 });
+    }
 
-    await enterSupportSession(id);
+    const [tenant] = await db
+      .select({ id: organizations.id, name: organizations.name })
+      .from(organizations)
+      .where(eq(organizations.id, id))
+      .limit(1);
+
+    if (!tenant) {
+      return NextResponse.json({ error: "Tenant not found" }, { status: 404 });
+    }
+
+    await enterSupportSession(tenant.id);
 
     await AuditService.log({
-      organizationId: id,
+      organizationId: tenant.id,
       userId: session.userId,
       action: "ENTER_SUPPORT_MODE",
       entity: "system",
-      details: "Platform admin entered support mode",
+      entityId: tenant.id,
+      details: { message: "Platform admin entered support mode", tenantName: tenant.name },
     });
 
     return NextResponse.json({ success: true });

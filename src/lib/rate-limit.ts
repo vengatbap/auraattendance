@@ -1,30 +1,51 @@
-const tracker = new Map<string, { timestamps: number[] }>();
+interface RateLimitRecord {
+  timestamps: number[];
+  expiresAt: number;
+}
+
+const MAX_TRACKED_KEYS = 10_000;
+const tracker = new Map<string, RateLimitRecord>();
+
+function pruneExpired(now: number) {
+  for (const [k, rec] of tracker.entries()) {
+    if (rec.expiresAt <= now) {
+      tracker.delete(k);
+    }
+  }
+}
 
 /**
- * Sliding window rate limiter
- * @param key Unique tracking identifier (e.g. `ip:endpoint`, `employeeId:endpoint`)
- * @param limit Maximum allowed requests in the time window
- * @param windowMs Time window in milliseconds
- * @returns boolean True if request is allowed, false if rate limited
+ * Bounded sliding-window rate limiter with automatic expiry eviction.
+ * Note: For multi-instance serverless deployments requiring globally shared limits,
+ * back this interface with Redis (e.g. Upstash).
  */
 export function isAllowed(key: string, limit: number, windowMs: number): boolean {
   const now = Date.now();
+
+  if (tracker.size >= MAX_TRACKED_KEYS) {
+    pruneExpired(now);
+    if (tracker.size >= MAX_TRACKED_KEYS) {
+      const oldestKey = tracker.keys().next().value;
+      if (oldestKey) tracker.delete(oldestKey);
+    }
+  }
+
   const record = tracker.get(key);
 
   if (!record) {
-    tracker.set(key, { timestamps: [now] });
+    tracker.set(key, { timestamps: [now], expiresAt: now + windowMs });
     return true;
   }
 
-  // Filter timestamps to only keep ones within the active window
   const activeTimestamps = record.timestamps.filter((t) => now - t < windowMs);
 
   if (activeTimestamps.length >= limit) {
-    // Exceeded limit within window
+    record.timestamps = activeTimestamps;
+    record.expiresAt = now + windowMs;
     return false;
   }
 
   activeTimestamps.push(now);
-  tracker.set(key, { timestamps: activeTimestamps });
+  tracker.set(key, { timestamps: activeTimestamps, expiresAt: now + windowMs });
   return true;
 }

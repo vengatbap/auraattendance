@@ -2,29 +2,31 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { attendanceLogs, employees, sites, leaveRequests, leaveTypes, payrollItems, payrollRuns, payrollPeriods, payslips } from "@/db/schema";
 import { eq, and, gte, lte } from "drizzle-orm";
-import { getSession } from "@/lib/auth";
+import { getSession, getTenantId } from "@/lib/auth";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
 import { FeatureService, FeatureRegistry } from "@/lib/features";
+
+function sanitizeCSVCell(value: string | number | boolean | Date | null | undefined): string {
+  if (value === null || value === undefined) return "";
+  let str = value instanceof Date ? value.toISOString() : String(value);
+  // Neutralize CSV / Excel formula injection prefixes (=, +, -, @, tab, CR)
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replaceAll('"', '""')}"`;
+  }
+  return str;
+}
 
 function convertToCSV(data: Record<string, string | number | boolean | Date | null | undefined>[]): string {
   if (data.length === 0) return "";
 
   const headers = Object.keys(data[0]);
   const csv = [
-    headers.join(","),
-    ...data.map((row) =>
-      headers
-        .map((header) => {
-          const value = row[header];
-          if (value === null || value === undefined) return "";
-          if (typeof value === "string" && /[",\n]/.test(value)) {
-            return `"${value.replaceAll('"', '""')}"`;
-          }
-          return value;
-        })
-        .join(",")
-    ),
+    headers.map(sanitizeCSVCell).join(","),
+    ...data.map((row) => headers.map((header) => sanitizeCSVCell(row[header])).join(",")),
   ];
 
   return csv.join("\n");
@@ -33,7 +35,8 @@ function convertToCSV(data: Record<string, string | number | boolean | Date | nu
 export async function GET(req: NextRequest) {
   try {
     const session = await getSession();
-    if (!session || !session.organizationId) {
+    const orgId = getTenantId(session);
+    if (!session || !orgId) {
       return createApiResponse({ success: false, message: "Unauthorized", status: 401 });
     }
 
@@ -41,7 +44,7 @@ export async function GET(req: NextRequest) {
       return createApiResponse({ success: false, message: "Forbidden: insufficient permissions", status: 403 });
     }
 
-    const isFeatureEnabled = await FeatureService.isEnabled(session.organizationId, FeatureRegistry.REPORTS);
+    const isFeatureEnabled = await FeatureService.isEnabled(orgId, FeatureRegistry.REPORTS);
     if (!isFeatureEnabled) {
       return createApiResponse({
         success: false,
@@ -50,7 +53,6 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const orgId = session.organizationId;
     const domain = req.nextUrl.searchParams.get("domain");
     const startDate = req.nextUrl.searchParams.get("startDate");
     const endDate = req.nextUrl.searchParams.get("endDate");
@@ -204,7 +206,17 @@ export async function GET(req: NextRequest) {
           )
         );
 
-      const summaryMap = new Map<string, any>();
+      const summaryMap = new Map<
+        string,
+        {
+          Period: string;
+          Department: string;
+          "Employee Count": number;
+          "Total Gross": number;
+          "Total Deductions": number;
+          "Total Net": number;
+        }
+      >();
       
       for (const pr of payroll) {
         const dept = pr.department || "Unassigned";
@@ -221,7 +233,7 @@ export async function GET(req: NextRequest) {
           });
         }
         
-        const row = summaryMap.get(key);
+        const row = summaryMap.get(key)!;
         row["Employee Count"] += 1;
         row["Total Gross"] += parseFloat(pr.grossPay || "0");
         row["Total Deductions"] += parseFloat(pr.deductionAmount || "0");

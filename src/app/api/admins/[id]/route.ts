@@ -1,23 +1,37 @@
 import { NextRequest } from "next/server";
-import { getSession } from "@/lib/auth";
+import { getSession, getTenantId } from "@/lib/auth";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 import bcrypt from "bcryptjs";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { PermissionService } from "@/lib/rbac";
+import { AuditService } from "@/modules/audit/service/audit.service";
 import { createApiResponse } from "@/lib/api-response";
 
 const UpdateAdminSchema = z.object({
   name: z.string().min(2).optional(),
-  password: z.string().min(6).optional(),
+  password: z.string().min(8).optional(),
   role: z.enum(["admin", "manager", "viewer"]).optional(),
 });
+
+const safeUserColumns = {
+  id: users.id,
+  organizationId: users.organizationId,
+  email: users.email,
+  name: users.name,
+  role: users.role,
+  isPlatformUser: users.isPlatformUser,
+  createdAt: users.createdAt,
+  updatedAt: users.updatedAt,
+  version: users.version,
+};
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const session = await getSession();
-    if (!session || !session.organizationId) {
+    const tenantId = getTenantId(session);
+    if (!session || (!tenantId && !session.isPlatformUser)) {
       return createApiResponse({
         success: false,
         message: "Unauthorized",
@@ -34,8 +48,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     }
 
     const { id } = await params;
-    const admin = await db.select().from(users).where(eq(users.id, id)).limit(1);
-    if (!admin.length) {
+    const [targetUser] = await db.select(safeUserColumns).from(users).where(eq(users.id, id)).limit(1);
+    if (!targetUser) {
       return createApiResponse({
         success: false,
         message: "User not found",
@@ -43,10 +57,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       });
     }
 
-    const targetUser = admin[0];
-
-    // Enforce tenant boundary unless platform operator
-    if (!session.isPlatformUser && targetUser.organizationId !== session.organizationId) {
+    if (!session.isPlatformUser && targetUser.organizationId !== tenantId) {
       return createApiResponse({
         success: false,
         message: "Forbidden: Cross-tenant access denied",
@@ -72,7 +83,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const session = await getSession();
-    if (!session || !session.organizationId) {
+    const tenantId = getTenantId(session);
+    if (!session || (!tenantId && !session.isPlatformUser)) {
       return createApiResponse({
         success: false,
         message: "Unauthorized",
@@ -89,9 +101,9 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     }
 
     const { id } = await params;
-    const targetAdmin = await db.select().from(users).where(eq(users.id, id)).limit(1);
-    
-    if (!targetAdmin.length) {
+    const [targetUser] = await db.select(safeUserColumns).from(users).where(eq(users.id, id)).limit(1);
+
+    if (!targetUser) {
       return createApiResponse({
         success: false,
         message: "User not found",
@@ -99,13 +111,18 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       });
     }
 
-    const targetUser = targetAdmin[0];
-
-    // Enforce tenant boundary unless platform operator
-    if (!session.isPlatformUser && targetUser.organizationId !== session.organizationId) {
+    if (!session.isPlatformUser && targetUser.organizationId !== tenantId) {
       return createApiResponse({
         success: false,
         message: "Forbidden: Cross-tenant access denied",
+        status: 403,
+      });
+    }
+
+    if (targetUser.isPlatformUser && !session.isPlatformUser) {
+      return createApiResponse({
+        success: false,
+        message: "Forbidden: Cannot modify platform operator",
         status: 403,
       });
     }
@@ -133,19 +150,14 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     if (name) updateData.name = name;
     if (role) updateData.role = role;
     if (password) {
-      updateData.passwordHash = await bcrypt.hash(password, 10);
+      updateData.passwordHash = await bcrypt.hash(password, 12);
     }
 
     const [updated] = await db
       .update(users)
       .set(updateData)
-      .where(
-        and(
-          eq(users.id, id),
-          eq(users.version, currentVersion)
-        )
-      )
-      .returning();
+      .where(and(eq(users.id, id), eq(users.version, currentVersion)))
+      .returning(safeUserColumns);
 
     if (!updated) {
       return createApiResponse({
@@ -154,6 +166,15 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
         status: 409,
       });
     }
+
+    await AuditService.log({
+      organizationId: targetUser.organizationId ?? tenantId,
+      userId: session.userId,
+      action: "ADMIN_UPDATED",
+      entity: "users",
+      entityId: updated.id,
+      details: { updatedFields: Object.keys(result.data).filter((k) => k !== "password") },
+    });
 
     return createApiResponse({
       success: true,
@@ -173,7 +194,8 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
 export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const session = await getSession();
-    if (!session || !session.organizationId) {
+    const tenantId = getTenantId(session);
+    if (!session || (!tenantId && !session.isPlatformUser)) {
       return createApiResponse({
         success: false,
         message: "Unauthorized",
@@ -190,9 +212,9 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
     }
 
     const { id } = await params;
-    const targetAdmin = await db.select().from(users).where(eq(users.id, id)).limit(1);
-    
-    if (!targetAdmin.length) {
+    const [targetUser] = await db.select(safeUserColumns).from(users).where(eq(users.id, id)).limit(1);
+
+    if (!targetUser) {
       return createApiResponse({
         success: false,
         message: "User not found",
@@ -200,10 +222,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
       });
     }
 
-    const targetUser = targetAdmin[0];
-
-    // Enforce tenant boundary unless platform operator
-    if (!session.isPlatformUser && targetUser.organizationId !== session.organizationId) {
+    if (!session.isPlatformUser && targetUser.organizationId !== tenantId) {
       return createApiResponse({
         success: false,
         message: "Forbidden: Cross-tenant access denied",
@@ -211,15 +230,14 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
       });
     }
 
-    if (targetUser.role === "super_admin") {
+    if (targetUser.isPlatformUser) {
       return createApiResponse({
         success: false,
-        message: "Forbidden: Cannot delete platform super admin",
+        message: "Forbidden: Cannot delete platform operator",
         status: 403,
       });
     }
 
-    // Soft delete by updating deletedAt timestamp & status to archive
     await db
       .update(users)
       .set({
@@ -228,6 +246,15 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
         version: (targetUser.version ?? 1) + 1,
       })
       .where(eq(users.id, id));
+
+    await AuditService.log({
+      organizationId: targetUser.organizationId ?? tenantId,
+      userId: session.userId,
+      action: "ADMIN_ARCHIVED",
+      entity: "users",
+      entityId: targetUser.id,
+      details: { email: targetUser.email },
+    });
 
     return createApiResponse({
       success: true,

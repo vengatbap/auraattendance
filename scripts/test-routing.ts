@@ -1,13 +1,14 @@
-import { middleware } from "../src/middleware";
+import { proxy } from "../src/proxy";
 import { NextRequest } from "next/server";
 import { encrypt } from "../src/lib/auth";
+import type { SessionPayload } from "../src/types";
 
 async function runTests() {
   console.log("Running Routing / Security Tests...\n");
   let passed = 0;
   let total = 0;
 
-  async function test(name: string, sessionPayload: any, url: string, expectedStatus: number, expectedRedirect?: string) {
+  async function test(name: string, sessionPayload: SessionPayload | null, url: string, expectedStatus: number, expectedRedirect?: string) {
     total++;
     try {
       const cookieValue = sessionPayload ? await encrypt(sessionPayload) : null;
@@ -17,7 +18,7 @@ async function runTests() {
         req.cookies.set("session", cookieValue);
       }
 
-      const res = await middleware(req);
+      const res = await proxy(req);
       const status = res.status;
       const redirectUrl = res.headers.get("location");
 
@@ -37,10 +38,10 @@ async function runTests() {
     }
   }
 
-  const superAdmin = { userId: "1", role: "super_admin", isPlatformUser: true, organizationId: null };
-  const tenantAdmin = { userId: "2", role: "admin", isPlatformUser: false, organizationId: "org_1" };
-  const viewer = { userId: "3", role: "viewer", isPlatformUser: false, organizationId: "org_1" };
-  const platformSupport = { userId: "1", role: "super_admin", isPlatformUser: true, organizationId: null, supportTenantId: "org_1" };
+  const superAdmin: SessionPayload = { userId: "1", role: "super_admin", isPlatformUser: true, organizationId: null };
+  const tenantAdmin: SessionPayload = { userId: "2", role: "admin", isPlatformUser: false, organizationId: "org_1" };
+  const viewer: SessionPayload = { userId: "3", role: "viewer", isPlatformUser: false, organizationId: "org_1" };
+  const platformSupport: SessionPayload = { userId: "1", role: "super_admin", isPlatformUser: true, organizationId: null, supportTenantId: "org_1" };
 
   await test("A. admin@aura.com login redirect", superAdmin, "/login", 307, "/admin");
   await test("B. Tenant admin login redirect", tenantAdmin, "/login", 307, "/dashboard");

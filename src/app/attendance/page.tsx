@@ -193,7 +193,15 @@ export default function AttendancePunchPage() {
   const [errorCode, setErrorCode] = useState<string>("");
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [now, setNow] = useState(() => new Date());
-  const [pendingCount, setPendingCount] = useState(0);
+  const [pendingCount, setPendingCount] = useState(() => {
+    if (typeof window === "undefined") return 0;
+    try {
+      const cached = localStorage.getItem("aura_pending_punches");
+      return cached ? JSON.parse(cached).length : 0;
+    } catch {
+      return 0;
+    }
+  });
 
   // Cached data
   const [sites] = useState<Site[]>(() => {
@@ -224,11 +232,18 @@ export default function AttendancePunchPage() {
     return () => { window.removeEventListener("online", onOnline); window.removeEventListener("offline", onOffline); };
   }, []);
 
+  // Sync pendingCount across storage events
   useEffect(() => {
-    try {
-      const cached = localStorage.getItem("aura_pending_punches");
-      setPendingCount(cached ? JSON.parse(cached).length : 0);
-    } catch { setPendingCount(0); }
+    const onStorage = () => {
+      try {
+        const cached = localStorage.getItem("aura_pending_punches");
+        setPendingCount(cached ? JSON.parse(cached).length : 0);
+      } catch {
+        setPendingCount(0);
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
   }, []);
 
   // ── Camera controls ──────────────────────────────────────────
@@ -256,8 +271,9 @@ export default function AttendancePunchPage() {
       }
       setCameraState("READY");
       void loadFaceModels().catch(() => null);
-    } catch (err: any) {
-      if (err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError") {
+    } catch (err: unknown) {
+      const errName = err instanceof Error ? err.name : "";
+      if (errName === "NotAllowedError" || errName === "PermissionDeniedError") {
         setCameraState("DENIED");
       } else {
         setCameraState("UNAVAILABLE");
@@ -266,87 +282,33 @@ export default function AttendancePunchPage() {
   }, []);
 
   useEffect(() => {
-    void startCamera();
-    return () => stopCamera();
-  }, [startCamera, stopCamera]);
-
-  // ── Auto-tracking loop ─────────────────────────────────────
-
-  useEffect(() => {
-    if (mode !== "FACE" || cameraState !== "READY" || busy || result) {
-      autoTrackActiveRef.current = false;
-      return;
-    }
-
-    autoTrackActiveRef.current = true;
-    let cancelled = false;
-
-    async function tick() {
-      if (cancelled || !autoTrackActiveRef.current) return;
-      if (!videoRef.current) { setTimeout(tick, 500); return; }
-
-      try {
-        const faceapi = await loadFaceModels();
-        const detection = await faceapi.detectSingleFace(
-          videoRef.current,
-          new faceapi.SsdMobilenetv1Options({ minConfidence: 0.8 })
-        );
-
-        if (cancelled) return;
-
-        if (detection) {
-          if (!holdStartRef.current) {
-            holdStartRef.current = Date.now();
-            setCameraState("FACE_DETECTED");
-          } else if (Date.now() - holdStartRef.current >= 1200) {
-            autoTrackActiveRef.current = false;
-            setCameraState("VERIFYING");
-            void submitFacePunch();
-            return;
-          }
-        } else {
-          holdStartRef.current = null;
-          setCameraState("READY");
-        }
-      } catch {
-        // frame skipped
-      }
-
-      if (!cancelled) setTimeout(tick, 350);
-    }
-
-    setTimeout(tick, 400);
-    return () => { cancelled = true; autoTrackActiveRef.current = false; };
-  }, [mode, cameraState, busy, result]);
-
-  // ── Auto-reset after success ──────────────────────────────
-
-  const scheduleReset = useCallback(() => {
-    if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
-    resetTimerRef.current = setTimeout(() => {
-      setResult(null);
-      setMode("FACE");
-      setErrorCode("");
-      setErrorMsg("");
-      holdStartRef.current = null;
-      setCameraState("READY");
-    }, 4000);
-  }, []);
-
-  useEffect(() => {
-    if (result) scheduleReset();
+    const timer = setTimeout(() => {
+      void startCamera();
+    }, 0);
     return () => {
-      if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+      clearTimeout(timer);
+      stopCamera();
     };
-  }, [result, scheduleReset]);
+  }, [startCamera, stopCamera]);
 
   // ── Punch execution ───────────────────────────────────────
 
   const buildClientEventId = () => "evt_" + Date.now() + "_" + Math.random().toString(16).slice(2, 8);
   const getKioskTokenFromUrl = () => new URLSearchParams(typeof window !== "undefined" ? window.location.search : "").get("kioskToken") ?? undefined;
 
-  const handlePunchResult = useCallback((res: any) => {
-    if (!res.success) {
+  const handlePunchResult = useCallback((res: {
+    success?: boolean;
+    code?: string;
+    data?: {
+      action?: string;
+      employee: { name: string; employeeCode: string };
+      site?: { name: string };
+      faceScore?: number;
+      gpsDistanceMeters?: number | null;
+      flags?: string[];
+    };
+  }) => {
+    if (!res.success || !res.data) {
       const code = res.code ?? "DEFAULT";
       setErrorCode(code);
       setErrorMsg(ERROR_MESSAGES[code] ?? ERROR_MESSAGES.DEFAULT);
@@ -409,16 +371,16 @@ export default function AttendancePunchPage() {
           deviceInfo: navigator.platform,
           capturedAt: new Date().toISOString(),
           authMethod: "FACE",
-          faceMatchPassed: true,
           kioskToken: tok ?? undefined,
         }),
       });
 
       handlePunchResult(await res.json());
-    } catch (err: any) {
-      const msg = err.message === "NO_FACE"
+    } catch (err: unknown) {
+      const errMessage = err instanceof Error ? err.message : "";
+      const msg = errMessage === "NO_FACE"
         ? "Face could not be verified. Please try again or use PIN."
-        : err.message ?? "Verification failed. Please try again.";
+        : errMessage || "Verification failed. Please try again.";
       setErrorMsg(msg);
       setMode("ERROR");
     } finally {
@@ -426,6 +388,76 @@ export default function AttendancePunchPage() {
       setCameraState("READY");
     }
   }, [cachedProfiles, sites, kioskConfig, kioskToken, handlePunchResult]);
+
+  // ── Auto-tracking loop ─────────────────────────────────────
+
+  useEffect(() => {
+    if (mode !== "FACE" || cameraState !== "READY" || busy || result) {
+      autoTrackActiveRef.current = false;
+      return;
+    }
+
+    autoTrackActiveRef.current = true;
+    let cancelled = false;
+
+    async function tick() {
+      if (cancelled || !autoTrackActiveRef.current) return;
+      if (!videoRef.current) { setTimeout(tick, 500); return; }
+
+      try {
+        const faceapi = await loadFaceModels();
+        const detection = await faceapi.detectSingleFace(
+          videoRef.current,
+          new faceapi.SsdMobilenetv1Options({ minConfidence: 0.8 })
+        );
+
+        if (cancelled) return;
+
+        if (detection) {
+          if (!holdStartRef.current) {
+            holdStartRef.current = Date.now();
+            setCameraState("FACE_DETECTED");
+          } else if (Date.now() - holdStartRef.current >= 1200) {
+            autoTrackActiveRef.current = false;
+            setCameraState("VERIFYING");
+            void submitFacePunch();
+            return;
+          }
+        } else {
+          holdStartRef.current = null;
+          setCameraState("READY");
+        }
+      } catch {
+        // frame skipped
+      }
+
+      if (!cancelled) setTimeout(tick, 350);
+    }
+
+    setTimeout(tick, 400);
+    return () => { cancelled = true; autoTrackActiveRef.current = false; };
+  }, [mode, cameraState, busy, result, submitFacePunch]);
+
+  // ── Auto-reset after success ──────────────────────────────
+
+  const scheduleReset = useCallback(() => {
+    if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+    resetTimerRef.current = setTimeout(() => {
+      setResult(null);
+      setMode("FACE");
+      setErrorCode("");
+      setErrorMsg("");
+      holdStartRef.current = null;
+      setCameraState("READY");
+    }, 4000);
+  }, []);
+
+  useEffect(() => {
+    if (result) scheduleReset();
+    return () => {
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+    };
+  }, [result, scheduleReset]);
 
   const submitPinPunch = useCallback(async (employeeCode: string, pin: string) => {
     if (!navigator.onLine) {
@@ -456,8 +488,8 @@ export default function AttendancePunchPage() {
         }),
       });
       handlePunchResult(await res.json());
-    } catch (err: any) {
-      setErrorMsg(err.message ?? "Verification failed.");
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Verification failed.");
       setMode("ERROR");
     } finally {
       setBusy(false);
@@ -714,7 +746,7 @@ function FaceScreen({
 
         {/* PIN Fallback Link */}
         <div className="mt-3 flex items-center gap-2">
-          <span className="text-xs text-zinc-500">Can't use Face Recognition?</span>
+          <span className="text-xs text-zinc-500">Can&apos;t use Face Recognition?</span>
           <button
             onClick={onSwitchToPin}
             className="text-xs font-bold text-blue-400 hover:text-blue-300 transition-colors underline-offset-2 hover:underline cursor-pointer"

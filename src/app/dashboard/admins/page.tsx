@@ -23,8 +23,8 @@ export default function AdminsPage() {
     try {
       const res = await fetch("/api/admins");
       if (!res.ok) throw new Error("Failed to fetch admins");
-      const data = await res.json();
-      setAdmins(data);
+      const json = await res.json();
+      setAdmins(Array.isArray(json) ? json : (json.data ?? []));
     } catch {
       toast.error("Failed to load admins");
     } finally {
