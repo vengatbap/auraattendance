@@ -423,10 +423,9 @@ async function main() {
       organizationId: org.id,
       payrollPeriodId: period.id,
       status: "DRAFT",
-      totalEmployees: 0,
-      totalGrossPay: "0.00",
-      totalDeductions: "0.00",
-      totalNetPay: "0.00",
+      grossTotal: "0.00",
+      deductionTotal: "0.00",
+      netTotal: "0.00",
     });
     console.log(`✓ Seeded DRAFT Payroll Run for ${periodName}.`);
   }

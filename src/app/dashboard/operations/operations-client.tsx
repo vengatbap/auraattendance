@@ -60,10 +60,9 @@ export function OperationsClient() {
   const fetchAnomalies = async () => {
     try {
       const res = await fetch("/api/operations");
-      const data = await res.json();
-      if (data.anomalies) {
-        setAnomalies(data.anomalies);
-      }
+      const json = await res.json();
+      const list = Array.isArray(json.anomalies) ? json.anomalies : Array.isArray(json.data) ? json.data : [];
+      setAnomalies(list);
     } catch {
       toast.error("Failed to load operations queue");
     } finally {
