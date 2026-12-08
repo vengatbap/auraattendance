@@ -4,7 +4,7 @@ import { LeaveBalanceService } from "@/modules/leave/service/leave-balance.servi
 import { logger } from "@/lib/logger";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
-import { AppError } from "@/lib/errors";
+import { isValidUuid, invalidUuidResponse, handleApiError } from "@/lib/api-helpers";
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ employeeId: string }> }) {
   const resolvedParams = await params;
@@ -20,9 +20,16 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ empl
         return createApiResponse({ success: false, message: "Forbidden", status: 403 });
       }
 
+      if (!isValidUuid(resolvedParams.employeeId)) {
+        return invalidUuidResponse("employeeId");
+      }
+
       const { searchParams } = new URL(req.url);
-      // Determine year, default to current year
-      const year = searchParams.has("year") ? parseInt(searchParams.get("year")!) : new Date().getFullYear();
+      const rawYear = searchParams.get("year");
+      const year = rawYear ? parseInt(rawYear, 10) : new Date().getFullYear();
+      if (Number.isNaN(year) || year < 2000 || year > 2100) {
+        return createApiResponse({ success: false, message: "Invalid year parameter", status: 400 });
+      }
 
       const balances = await LeaveBalanceService.getEmployeeBalances(tenantId, resolvedParams.employeeId, year);
 
@@ -32,13 +39,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ empl
         data: balances,
       });
     } catch (err: unknown) {
-      logger.error(`Failed to get leave balances for ${resolvedParams.employeeId}`, err);
-      return createApiResponse({
-        success: false,
-        message: (err as Error).message || "Failed to retrieve leave balances",
-        status: err instanceof AppError ? err.statusCode : 500,
-        errors: { code: err instanceof AppError ? err.code : "INTERNAL_SERVER_ERROR" },
-      });
+      return handleApiError(err, "Failed to retrieve leave balances", `GET /api/leave/balances/${resolvedParams.employeeId}`);
     }
   });
 }

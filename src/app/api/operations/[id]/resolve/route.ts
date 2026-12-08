@@ -3,6 +3,7 @@ import { getSession, getTenantId } from "@/lib/auth";
 import { OperationsService } from "@/modules/operations/service/operations.service";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
+import { isValidUuid, invalidUuidResponse, parseJsonBody, handleApiError } from "@/lib/api-helpers";
 
 export async function POST(
   req: NextRequest,
@@ -17,13 +18,24 @@ export async function POST(
     if (PermissionService.cannot(session, "attendance.adjust")) {
       return createApiResponse({ success: false, message: "Forbidden", status: 403 });
     }
-    
+
     const { id } = await params;
-    const body = await req.json();
-    const { resolutionType, reason, extraData } = body;
+    const rawTargetId = id.includes("_") ? id.split("_").slice(1).join("_") : id;
+    if (!isValidUuid(rawTargetId)) {
+      return invalidUuidResponse("anomaly id");
+    }
+
+    const bodyResult = await parseJsonBody<{
+      resolutionType?: string;
+      reason?: string;
+      extraData?: Record<string, unknown>;
+    }>(req);
+    if (bodyResult.error) return bodyResult.error;
+
+    const { resolutionType, reason, extraData } = bodyResult.data;
 
     if (!reason || !resolutionType) {
-      return createApiResponse({ success: false, message: "Missing fields", status: 400 });
+      return createApiResponse({ success: false, message: "Missing required fields: resolutionType and reason", status: 400 });
     }
 
     await OperationsService.resolve(
@@ -37,7 +49,12 @@ export async function POST(
 
     return createApiResponse({ success: true, message: "Resolved successfully" });
   } catch (error) {
-    console.error("POST /api/operations/[id]/resolve error:", error);
-    return createApiResponse({ success: false, message: "Internal Error", status: 500 });
+    if (error instanceof Error && error.message === "Log not found") {
+      return createApiResponse({ success: false, message: "Attendance log not found", status: 404 });
+    }
+    if (error instanceof Error && (error.message.includes("checkOutTime") || error.message.includes("Invalid"))) {
+      return createApiResponse({ success: false, message: error.message, status: 400 });
+    }
+    return handleApiError(error, "Failed to resolve anomaly", "POST /api/operations/[id]/resolve");
   }
 }

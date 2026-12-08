@@ -1,13 +1,12 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
+import { NextRequest } from "next/server";
 import { createApiResponse } from "@/lib/api-response";
-import { NextRequest, NextResponse } from "next/server";
+import { isValidUuid, invalidUuidResponse, handleApiError } from "@/lib/api-helpers";
 import { requireActiveTenantContext } from "@/lib/auth";
 import { PermissionService } from "@/modules/permissions/service/permission.service";
 import { PayrollService } from "@/modules/payroll/services/payroll.service";
-import { AppError } from "@/lib/errors";
 
 export async function POST(
-  req: NextRequest,
+  _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
@@ -17,14 +16,13 @@ export async function POST(
     }
 
     const { id } = await params;
-    const run = await PayrollService.lockRun(user.organizationId, id, user.userId);
-
-    return createApiResponse({ success: true, message: "Success", data: run });
-  } catch (error: unknown) {
-    console.error("Lock run error:", error);
-    if (error instanceof AppError) {
-      return NextResponse.json({ error: { code: (error as any).code, message: (error as any).message } }, { status: (error as any).statusCode });
+    if (!isValidUuid(id)) {
+      return invalidUuidResponse("payroll run id");
     }
-    return createApiResponse({ success: false, message: "Internal server error", status: 500, errors: { code: "INTERNAL_ERROR" } });
+
+    const run = await PayrollService.lockRun(user.organizationId, id, user.userId);
+    return createApiResponse({ success: true, message: "Payroll run locked successfully", data: run });
+  } catch (error: unknown) {
+    return handleApiError(error, "Failed to lock payroll run", "POST /api/payroll/runs/[id]/lock");
   }
 }

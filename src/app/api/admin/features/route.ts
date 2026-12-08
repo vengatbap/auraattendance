@@ -5,6 +5,7 @@ import { organizations } from "@/db/schema";
 import { eq, and } from "drizzle-orm";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
+import { isValidUuid, invalidUuidResponse, parseJsonBody, handleApiError } from "@/lib/api-helpers";
 import { AuditService } from "@/modules/audit/service/audit.service";
 
 export async function GET(req: NextRequest) {
@@ -37,6 +38,9 @@ export async function GET(req: NextRequest) {
         status: 400,
       });
     }
+    if (!isValidUuid(orgId)) {
+      return invalidUuidResponse("organizationId");
+    }
 
     const [org] = await db
       .select({ featureFlags: organizations.featureFlags })
@@ -58,12 +62,7 @@ export async function GET(req: NextRequest) {
       data: { featureFlags: org.featureFlags },
     });
   } catch (error) {
-    console.error("Failed to fetch feature flags:", error);
-    return createApiResponse({
-      success: false,
-      message: "Failed to fetch feature flags",
-      status: 500,
-    });
+    return handleApiError(error, "Failed to fetch feature flags", "GET /api/admin/features");
   }
 }
 
@@ -87,8 +86,9 @@ export async function PUT(req: NextRequest) {
       });
     }
 
-    const body = await req.json();
-    const { organizationId, featureFlags } = body;
+    const bodyResult = await parseJsonBody<{ organizationId?: string; featureFlags?: Record<string, boolean> }>(req);
+    if (bodyResult.error) return bodyResult.error;
+    const { organizationId, featureFlags } = bodyResult.data;
 
     if (!organizationId || !featureFlags) {
       return createApiResponse({
@@ -96,6 +96,9 @@ export async function PUT(req: NextRequest) {
         message: "Organization ID and feature flags are required",
         status: 400,
       });
+    }
+    if (!isValidUuid(organizationId)) {
+      return invalidUuidResponse("organizationId");
     }
 
     // Fetch original tenant to support optimistic locking
@@ -154,11 +157,6 @@ export async function PUT(req: NextRequest) {
       data: { featureFlags: updated.featureFlags },
     });
   } catch (error) {
-    console.error("Error updating feature flags:", error);
-    return createApiResponse({
-      success: false,
-      message: "Failed to update feature flags",
-      status: 500,
-    });
+    return handleApiError(error, "Failed to update feature flags", "PUT /api/admin/features");
   }
 }

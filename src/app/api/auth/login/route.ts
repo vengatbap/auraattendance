@@ -6,6 +6,7 @@ import { loginSession } from "@/lib/auth";
 import { loginSchema } from "@/modules/auth/validator/auth.validator";
 import { isAllowed } from "@/lib/rate-limit";
 import { createApiResponse } from "@/lib/api-response";
+import { parseJsonBody, handleApiError } from "@/lib/api-helpers";
 import { UserRole } from "@/modules/permissions/types";
 
 export async function POST(req: Request) {
@@ -20,8 +21,11 @@ export async function POST(req: Request) {
       });
     }
 
-    // 2. Parse payload
-    const parsed = loginSchema.safeParse(await req.json());
+    // 2. Parse payload safely
+    const bodyResult = await parseJsonBody(req);
+    if (bodyResult.error) return bodyResult.error;
+
+    const parsed = loginSchema.safeParse(bodyResult.data);
     if (!parsed.success) {
       return createApiResponse({
         success: false,
@@ -107,11 +111,6 @@ export async function POST(req: Request) {
       },
     });
   } catch (error) {
-    console.error("Login error:", error);
-    return createApiResponse({
-      success: false,
-      message: "Internal server error",
-      status: 500,
-    });
+    return handleApiError(error, "Internal server error", "POST /api/auth/login");
   }
 }

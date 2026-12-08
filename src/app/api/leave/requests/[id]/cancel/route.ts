@@ -4,7 +4,7 @@ import { LeaveService } from "@/modules/leave/service/leave.service";
 import { logger } from "@/lib/logger";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
-import { AppError } from "@/lib/errors";
+import { isValidUuid, invalidUuidResponse, handleApiError } from "@/lib/api-helpers";
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const resolvedParams = await params;
@@ -20,6 +20,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         return createApiResponse({ success: false, message: "Forbidden", status: 403 });
       }
 
+      if (!isValidUuid(resolvedParams.id)) {
+        return invalidUuidResponse("leave request id");
+      }
+
       const request = await LeaveService.cancelRequest(tenantId, resolvedParams.id, session.userId);
 
       return createApiResponse({
@@ -28,13 +32,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         data: request,
       });
     } catch (err: unknown) {
-      logger.error(`Failed to cancel leave request ${resolvedParams.id}`, err);
-      return createApiResponse({
-        success: false,
-        message: (err as Error).message || "Failed to cancel leave request",
-        status: err instanceof AppError ? err.statusCode : 500,
-        errors: { code: err instanceof AppError ? err.code : "INTERNAL_SERVER_ERROR" },
-      });
+      return handleApiError(err, "Failed to cancel leave request", `POST /api/leave/requests/${resolvedParams.id}/cancel`);
     }
   });
 }

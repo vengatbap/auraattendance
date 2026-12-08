@@ -6,6 +6,7 @@ import { eq, and } from "drizzle-orm";
 import { z } from "zod";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
+import { isValidUuid, invalidUuidResponse, parseJsonBody, handleApiError } from "@/lib/api-helpers";
 import { AuditService } from "@/modules/audit/service/audit.service";
 
 const UpdateTenantSchema = z.object({
@@ -35,7 +36,13 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     }
 
     const { id } = await params;
-    const body = await req.json();
+    if (!isValidUuid(id)) {
+      return invalidUuidResponse("tenant id");
+    }
+
+    const bodyResult = await parseJsonBody(req);
+    if (bodyResult.error) return bodyResult.error;
+    const body = bodyResult.data;
     const result = UpdateTenantSchema.safeParse(body);
 
     if (!result.success) {
@@ -112,11 +119,6 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       data: updated,
     });
   } catch (error) {
-    console.error("Error updating tenant:", error);
-    return createApiResponse({
-      success: false,
-      message: "Failed to update tenant",
-      status: 500,
-    });
+    return handleApiError(error, "Failed to update tenant", "PUT /api/admin/tenants/[id]");
   }
 }

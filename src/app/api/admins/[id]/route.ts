@@ -8,6 +8,7 @@ import { z } from "zod";
 import { PermissionService } from "@/lib/rbac";
 import { AuditService } from "@/modules/audit/service/audit.service";
 import { createApiResponse } from "@/lib/api-response";
+import { isValidUuid, invalidUuidResponse, parseJsonBody, handleApiError } from "@/lib/api-helpers";
 
 const UpdateAdminSchema = z.object({
   name: z.string().min(2).optional(),
@@ -48,6 +49,9 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     }
 
     const { id } = await params;
+    if (!isValidUuid(id)) {
+      return invalidUuidResponse("admin id");
+    }
     const [targetUser] = await db.select(safeUserColumns).from(users).where(eq(users.id, id)).limit(1);
     if (!targetUser) {
       return createApiResponse({
@@ -71,12 +75,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       data: targetUser,
     });
   } catch (error) {
-    console.error("Failed to fetch user:", error);
-    return createApiResponse({
-      success: false,
-      message: "Failed to fetch user",
-      status: 500,
-    });
+    return handleApiError(error, "Failed to fetch user", "GET /api/admins/[id]");
   }
 }
 
@@ -101,6 +100,9 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     }
 
     const { id } = await params;
+    if (!isValidUuid(id)) {
+      return invalidUuidResponse("admin id");
+    }
     const [targetUser] = await db.select(safeUserColumns).from(users).where(eq(users.id, id)).limit(1);
 
     if (!targetUser) {
@@ -127,8 +129,9 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       });
     }
 
-    const body = await req.json();
-    const result = UpdateAdminSchema.safeParse(body);
+    const bodyResult = await parseJsonBody(req);
+    if (bodyResult.error) return bodyResult.error;
+    const result = UpdateAdminSchema.safeParse(bodyResult.data);
 
     if (!result.success) {
       return createApiResponse({
@@ -182,12 +185,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       data: updated,
     });
   } catch (error) {
-    console.error("Error updating user:", error);
-    return createApiResponse({
-      success: false,
-      message: "Failed to update user",
-      status: 500,
-    });
+    return handleApiError(error, "Failed to update user", "PUT /api/admins/[id]");
   }
 }
 
@@ -212,6 +210,9 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
     }
 
     const { id } = await params;
+    if (!isValidUuid(id)) {
+      return invalidUuidResponse("admin id");
+    }
     const [targetUser] = await db.select(safeUserColumns).from(users).where(eq(users.id, id)).limit(1);
 
     if (!targetUser) {
@@ -261,11 +262,6 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
       message: "User deleted successfully",
     });
   } catch (error) {
-    console.error("Error deleting user:", error);
-    return createApiResponse({
-      success: false,
-      message: "Failed to delete user",
-      status: 500,
-    });
+    return handleApiError(error, "Failed to delete user", "DELETE /api/admins/[id]");
   }
 }

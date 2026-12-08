@@ -8,6 +8,7 @@ import { eq, and, isNull } from "drizzle-orm";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { AppError } from "@/lib/errors";
+import { isValidUuid, invalidUuidResponse, parseJsonBody, handleApiError } from "@/lib/api-helpers";
 
 const PinSchema = z.object({
   pin: z.string().regex(/^\d{4,8}$/, "PIN must be 4 to 8 digits").optional(),
@@ -23,8 +24,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     }
 
     const { id: employeeId } = await params;
-    const body = await req.json();
-    const parsed = PinSchema.safeParse(body);
+    if (!isValidUuid(employeeId)) {
+      return invalidUuidResponse("employeeId");
+    }
+
+    const bodyResult = await parseJsonBody(req);
+    if (bodyResult.error) return bodyResult.error;
+    const parsed = PinSchema.safeParse(bodyResult.data);
     if (!parsed.success) {
       return NextResponse.json({ error: "Invalid PIN payload", details: parsed.error.flatten().fieldErrors }, { status: 400 });
     }
@@ -101,6 +107,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (err instanceof AppError) {
       return NextResponse.json({ error: err.message }, { status: err.statusCode });
     }
-    return NextResponse.json({ error: "Failed to update employee PIN" }, { status: 500 });
+    return handleApiError(err, "Failed to update employee PIN", "POST /api/employees/[id]/pin");
   }
 }

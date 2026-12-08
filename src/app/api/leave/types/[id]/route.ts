@@ -4,8 +4,8 @@ import { LeavePolicyService } from "@/modules/leave/service/leave-policy.service
 import { logger } from "@/lib/logger";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
+import { isValidUuid, invalidUuidResponse, parseJsonBody, handleApiError } from "@/lib/api-helpers";
 import { z } from "zod";
-import { AppError } from "@/lib/errors";
 
 const updateLeaveTypeSchema = z.object({
   name: z.string().min(1).max(255).optional(),
@@ -33,6 +33,10 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
         return createApiResponse({ success: false, message: "Forbidden", status: 403 });
       }
 
+      if (!isValidUuid(resolvedParams.id)) {
+        return invalidUuidResponse("leave type id");
+      }
+
       const type = await LeavePolicyService.getType(resolvedParams.id, tenantId);
       if (!type) {
         return createApiResponse({ success: false, message: "Leave type not found", status: 404, errors: { code: "LEAVE_TYPE_NOT_FOUND" } });
@@ -44,13 +48,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
         data: type,
       });
     } catch (err: unknown) {
-      logger.error(`Failed to get leave type ${resolvedParams.id}`, err);
-      return createApiResponse({
-        success: false,
-        message: (err as Error).message || "Failed to retrieve leave type",
-        status: err instanceof AppError ? err.statusCode : 500,
-        errors: { code: err instanceof AppError ? err.code : "INTERNAL_SERVER_ERROR" },
-      });
+      return handleApiError(err, "Failed to retrieve leave type", `GET /api/leave/types/${resolvedParams.id}`);
     }
   });
 }
@@ -69,8 +67,13 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         return createApiResponse({ success: false, message: "Forbidden", status: 403 });
       }
 
-      const body = await req.json();
-      const parsed = updateLeaveTypeSchema.parse(body);
+      if (!isValidUuid(resolvedParams.id)) {
+        return invalidUuidResponse("leave type id");
+      }
+
+      const bodyResult = await parseJsonBody(req);
+      if (bodyResult.error) return bodyResult.error;
+      const parsed = updateLeaveTypeSchema.parse(bodyResult.data);
 
       const updatedType = await LeavePolicyService.updateType(resolvedParams.id, tenantId, {
         ...parsed,
@@ -78,7 +81,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       });
 
       if (!updatedType) {
-         return createApiResponse({ success: false, message: "Leave type not found", status: 404, errors: { code: "LEAVE_TYPE_NOT_FOUND" } });
+        return createApiResponse({ success: false, message: "Leave type not found", status: 404, errors: { code: "LEAVE_TYPE_NOT_FOUND" } });
       }
 
       return createApiResponse({
@@ -87,13 +90,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         data: updatedType,
       });
     } catch (err: unknown) {
-      logger.error(`Failed to update leave type ${resolvedParams.id}`, err);
-      return createApiResponse({
-        success: false,
-        message: (err as Error).message || "Failed to update leave type",
-        status: err instanceof z.ZodError ? 400 : (err instanceof AppError ? err.statusCode : 500),
-        errors: { code: err instanceof AppError ? err.code : "INTERNAL_SERVER_ERROR" },
-      });
+      return handleApiError(err, "Failed to update leave type", `PATCH /api/leave/types/${resolvedParams.id}`);
     }
   });
 }

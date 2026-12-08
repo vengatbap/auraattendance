@@ -1,14 +1,13 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
+import { NextRequest } from "next/server";
 import { createApiResponse } from "@/lib/api-response";
-import { NextRequest, NextResponse } from "next/server";
+import { isValidUuid, invalidUuidResponse, handleApiError } from "@/lib/api-helpers";
 import { requireActiveTenantContext } from "@/lib/auth";
 import { PermissionService } from "@/modules/permissions/service/permission.service";
 import { PayrollRunRepository } from "@/modules/payroll/repository/payroll-run.repository";
 import { PayrollItemRepository } from "@/modules/payroll/repository/payroll-item.repository";
-import { AppError } from "@/lib/errors";
 
 export async function GET(
-  req: NextRequest,
+  _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
@@ -18,19 +17,18 @@ export async function GET(
     }
 
     const { id } = await params;
+    if (!isValidUuid(id)) {
+      return invalidUuidResponse("payroll run id");
+    }
+
     const run = await PayrollRunRepository.findById(id, user.organizationId);
     if (!run) {
-      return NextResponse.json({ error: { code: "NOT_FOUND", message: "Run not found" } }, { status: 404 });
+      return createApiResponse({ success: false, message: "Payroll run not found", status: 404, errors: { code: "NOT_FOUND" } });
     }
 
     const items = await PayrollItemRepository.findByRunId(user.organizationId, id);
-
-    return NextResponse.json({ data: { run, items } });
+    return createApiResponse({ success: true, message: "Payroll run retrieved successfully", data: { run, items } });
   } catch (error: unknown) {
-    console.error("Get run error:", error);
-    if (error instanceof AppError) {
-      return NextResponse.json({ error: { code: (error as any).code, message: (error as any).message } }, { status: (error as any).statusCode });
-    }
-    return createApiResponse({ success: false, message: "Internal server error", status: 500, errors: { code: "INTERNAL_ERROR" } });
+    return handleApiError(error, "Failed to retrieve payroll run", "GET /api/payroll/runs/[id]");
   }
 }

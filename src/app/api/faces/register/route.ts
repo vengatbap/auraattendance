@@ -9,6 +9,7 @@ import { logger } from "@/lib/logger";
 import { PermissionService } from "@/lib/rbac";
 import { isAllowed } from "@/lib/rate-limit";
 import { createApiResponse } from "@/lib/api-response";
+import { isValidUuid, invalidUuidResponse, handleApiError } from "@/lib/api-helpers";
 import { FeatureService, FeatureRegistry } from "@/lib/features";
 
 const RegisterFaceSchema = z.object({
@@ -200,6 +201,9 @@ export async function GET(req: NextRequest) {
           status: 400,
         });
       }
+      if (!isValidUuid(employeeId)) {
+        return invalidUuidResponse("employeeId");
+      }
 
       const [profile] = await db
         .select()
@@ -226,12 +230,7 @@ export async function GET(req: NextRequest) {
         data: profile,
       });
     } catch (error) {
-      console.error("Error fetching face profile:", error);
-      return createApiResponse({
-        success: false,
-        message: "Failed to fetch face profile",
-        status: 500,
-      });
+      return handleApiError(error, "Failed to fetch face profile", "GET /api/faces/register");
     }
   });
 }
@@ -265,6 +264,9 @@ export async function DELETE(req: NextRequest) {
           status: 400,
         });
       }
+      if (!isValidUuid(employeeId)) {
+        return invalidUuidResponse("employeeId");
+      }
 
       await db
         .delete(faceProfiles)
@@ -289,12 +291,7 @@ export async function DELETE(req: NextRequest) {
         message: "Face profile deleted successfully",
       });
     } catch (error) {
-      console.error("Error deleting face profile:", error);
-      return createApiResponse({
-        success: false,
-        message: "Failed to delete face profile",
-        status: 500,
-      });
+      return handleApiError(error, "Failed to delete face profile", "DELETE /api/faces/register");
     }
   });
 }

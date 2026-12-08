@@ -4,7 +4,7 @@ import { LeaveRequestRepository } from "@/modules/leave/repository/leave-request
 import { logger } from "@/lib/logger";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
-import { AppError } from "@/lib/errors";
+import { isValidUuid, invalidUuidResponse, handleApiError } from "@/lib/api-helpers";
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const resolvedParams = await params;
@@ -20,6 +20,10 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
         return createApiResponse({ success: false, message: "Forbidden", status: 403 });
       }
 
+      if (!isValidUuid(resolvedParams.id)) {
+        return invalidUuidResponse("leave request id");
+      }
+
       const request = await LeaveRequestRepository.findById(resolvedParams.id, tenantId);
       if (!request) {
         return createApiResponse({ success: false, message: "Leave request not found", status: 404, errors: { code: "LEAVE_REQUEST_NOT_FOUND" } });
@@ -31,13 +35,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
         data: request,
       });
     } catch (err: unknown) {
-      logger.error(`Failed to get leave request ${resolvedParams.id}`, err);
-      return createApiResponse({
-        success: false,
-        message: (err as Error).message || "Failed to retrieve leave request",
-        status: err instanceof AppError ? err.statusCode : 500,
-        errors: { code: err instanceof AppError ? err.code : "INTERNAL_SERVER_ERROR" },
-      });
+      return handleApiError(err, "Failed to retrieve leave request", `GET /api/leave/requests/${resolvedParams.id}`);
     }
   });
 }

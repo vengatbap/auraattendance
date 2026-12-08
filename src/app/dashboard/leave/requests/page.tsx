@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 
 type LeaveRequestUI = {
   request: { id: string; startDate: string; endDate: string; requestedDays: number; status: string; };
-  employee: { firstName: string; lastName: string; };
+  employee: { name?: string; firstName?: string; lastName?: string; };
   type: { name: string; };
 };
 
@@ -52,7 +52,7 @@ export default function LeaveRequestsPage() {
             {requests.map((r) => (
               <tr key={r.request.id} className="hover:bg-zinc-800/50 transition-colors">
                 <td className="px-6 py-4 text-white">
-                  {r.employee.firstName} {r.employee.lastName}
+                  {r.employee.name || `${r.employee.firstName || ""} ${r.employee.lastName || ""}`.trim() || "Unknown"}
                 </td>
                 <td className="px-6 py-4 text-zinc-300">{r.type.name}</td>
                 <td className="px-6 py-4 text-zinc-300">

@@ -4,8 +4,8 @@ import { LeaveService } from "@/modules/leave/service/leave.service";
 import { logger } from "@/lib/logger";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
+import { isValidUuid, invalidUuidResponse, parseJsonBody, handleApiError } from "@/lib/api-helpers";
 import { z } from "zod";
-import { AppError } from "@/lib/errors";
 
 const rejectLeaveRequestSchema = z.object({
   reason: z.string().min(1, "Rejection reason is required"),
@@ -25,8 +25,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         return createApiResponse({ success: false, message: "Forbidden", status: 403 });
       }
 
-      const body = await req.json();
-      const parsed = rejectLeaveRequestSchema.parse(body);
+      if (!isValidUuid(resolvedParams.id)) {
+        return invalidUuidResponse("leave request id");
+      }
+
+      const bodyResult = await parseJsonBody(req);
+      if (bodyResult.error) return bodyResult.error;
+      const parsed = rejectLeaveRequestSchema.parse(bodyResult.data);
 
       const request = await LeaveService.rejectRequest(tenantId, resolvedParams.id, session.userId, parsed.reason);
 
@@ -36,13 +41,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         data: request,
       });
     } catch (err: unknown) {
-      logger.error(`Failed to reject leave request ${resolvedParams.id}`, err);
-      return createApiResponse({
-        success: false,
-        message: (err as Error).message || "Failed to reject leave request",
-        status: err instanceof z.ZodError ? 400 : (err instanceof AppError ? err.statusCode : 500),
-        errors: { code: err instanceof AppError ? err.code : "INTERNAL_SERVER_ERROR" },
-      });
+      return handleApiError(err, "Failed to reject leave request", `POST /api/leave/requests/${resolvedParams.id}/reject`);
     }
   });
 }
