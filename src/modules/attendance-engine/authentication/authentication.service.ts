@@ -1,7 +1,5 @@
-import { db } from "@/db";
-import { attendanceCredentials } from "@/db/schema";
-import { eq, and } from "drizzle-orm";
 import bcrypt from "bcryptjs";
+import { AttendanceEngineRepository } from "../repository/attendance-engine.repository";
 
 export type AuthenticationMethod = "FACE" | "PIN" | "FINGERPRINT" | "SUPERVISOR";
 export type AuthenticationResult = "VERIFIED" | "FAILED";
@@ -12,6 +10,7 @@ export interface AuthenticationAttempt {
     employeeId?: string;
     faceMatchPassed?: boolean;
     pin?: string;
+    performedBy?: string;
     [key: string]: unknown;
   };
   employeeId?: string;
@@ -25,40 +24,57 @@ export interface AuthenticationOutcome {
 }
 
 export class AuthenticationService {
-  static async authenticate(orgId: string, attempt: AuthenticationAttempt): Promise<AuthenticationOutcome> {
+  static async authenticate(
+    orgId: string,
+    attempt: AuthenticationAttempt
+  ): Promise<AuthenticationOutcome> {
     switch (attempt.method) {
       case "FACE":
-        return this.authenticateFace(orgId, attempt);
+        return this.authenticateFace(attempt);
       case "PIN":
         return this.authenticatePin(orgId, attempt);
       case "SUPERVISOR":
-        return this.authenticateSupervisor(orgId, attempt);
+        return this.authenticateSupervisor(attempt);
       case "FINGERPRINT":
-        throw new Error("Fingerprint authentication is not yet implemented.");
+        return {
+          success: false,
+          method: "FINGERPRINT",
+          reason: "Fingerprint authentication is not yet implemented.",
+        };
       default:
-        throw new Error("Unknown authentication method");
+        return {
+          success: false,
+          method: attempt.method,
+          reason: "Unknown authentication method",
+        };
     }
   }
 
-  private static async authenticateFace(orgId: string, attempt: AuthenticationAttempt): Promise<AuthenticationOutcome> {
-    // In V1, Face authentication is usually done on the client/kiosk (matching against FaceProfile).
-    // The server just receives the confidence score. 
-    // Here we validate the payload has the required confidence.
+  private static async authenticateFace(
+    attempt: AuthenticationAttempt
+  ): Promise<AuthenticationOutcome> {
     const { employeeId, faceMatchPassed } = attempt.payload;
-    
-    if (faceMatchPassed) {
+
+    if (faceMatchPassed && employeeId) {
       return { success: true, method: "FACE", employeeId };
     }
-    return { success: false, method: "FACE", reason: "Face verification failed on client" };
+    return {
+      success: false,
+      method: "FACE",
+      reason: "Face verification failed: no matching active employee profile found.",
+    };
   }
 
-  private static async authenticatePin(orgId: string, attempt: AuthenticationAttempt): Promise<AuthenticationOutcome> {
+  private static async authenticatePin(
+    orgId: string,
+    attempt: AuthenticationAttempt
+  ): Promise<AuthenticationOutcome> {
     const { employeeId, pin } = attempt.payload;
     if (!employeeId || !pin) {
       return { success: false, method: "PIN", reason: "Missing employee code or PIN" };
     }
 
-    const [credential] = await db.select().from(attendanceCredentials).where(and(eq(attendanceCredentials.organizationId, orgId), eq(attendanceCredentials.employeeId, employeeId)));
+    const credential = await AttendanceEngineRepository.findPinCredential(orgId, employeeId);
 
     if (!credential) {
       return { success: false, method: "PIN", reason: "No PIN credential found for employee" };
@@ -69,34 +85,41 @@ export class AuthenticationService {
     }
 
     if (credential.lockedUntil && new Date() < credential.lockedUntil) {
-      return { success: false, method: "PIN", reason: "Account is temporarily locked due to too many failed attempts" };
+      return {
+        success: false,
+        method: "PIN",
+        reason: "Account is temporarily locked due to too many failed attempts",
+      };
     }
 
     const isMatch = await bcrypt.compare(pin, credential.pinHash || "");
 
     if (isMatch) {
-      await db.update(attendanceCredentials)
-        .set({ failedAttempts: 0, lastUsedAt: new Date(), lockedUntil: null })
-        .where(eq(attendanceCredentials.id, credential.id));
-        
+      await AttendanceEngineRepository.recordPinSuccess(credential.id, orgId);
       return { success: true, method: "PIN", employeeId };
-    } else {
-      const newAttempts = credential.failedAttempts + 1;
-      let lockedUntil = null;
-      if (newAttempts >= 5) {
-        lockedUntil = new Date(Date.now() + 15 * 60000); // lock for 15 minutes
-      }
-      
-      await db.update(attendanceCredentials)
-        .set({ failedAttempts: newAttempts, lockedUntil })
-        .where(eq(attendanceCredentials.id, credential.id));
-        
-      return { success: false, method: "PIN", reason: "Invalid PIN" };
     }
+
+    const updated = await AttendanceEngineRepository.recordPinFailureAtomic(credential.id, orgId);
+    const locked = Boolean(updated?.lockedUntil && new Date() < updated.lockedUntil);
+    return {
+      success: false,
+      method: "PIN",
+      reason: locked
+        ? "Account locked for 15 minutes after too many failed PIN attempts"
+        : "Invalid PIN",
+    };
   }
 
-  private static async authenticateSupervisor(orgId: string, attempt: AuthenticationAttempt): Promise<AuthenticationOutcome> {
-    // Supervisor override is trusted if invoked by an authorized admin/supervisor.
+  private static async authenticateSupervisor(
+    attempt: AuthenticationAttempt
+  ): Promise<AuthenticationOutcome> {
+    if (!attempt.payload.performedBy || !attempt.employeeId) {
+      return {
+        success: false,
+        method: "SUPERVISOR",
+        reason: "Supervisor override requires an authenticated operator identity and target employee.",
+      };
+    }
     return { success: true, method: "SUPERVISOR", employeeId: attempt.employeeId };
   }
 }

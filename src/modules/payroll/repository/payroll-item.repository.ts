@@ -1,4 +1,4 @@
-import { db } from "@/db";
+import { db, type DbClient } from "@/db";
 import { payrollItems } from "@/db/schema";
 import { eq, and } from "drizzle-orm";
 
@@ -6,11 +6,11 @@ export class PayrollItemRepository {
   static async insertBatch(
     organizationId: string,
     runId: string,
-    items: (typeof payrollItems.$inferInsert)[] // Using any here to bypass complex mapping, but typically use specific type
+    items: (typeof payrollItems.$inferInsert)[],
+    dbClient: DbClient = db
   ) {
     if (items.length === 0) return [];
-    
-    // Convert to drizzle insert payloads
+
     const values = items.map((i) => ({
       organizationId,
       payrollRunId: runId,
@@ -32,12 +32,12 @@ export class PayrollItemRepository {
       createdBy: i.createdBy,
     }));
 
-    // Drizzle bulk insert
-    return await db.insert(payrollItems).values(values).returning();
+    return await dbClient.insert(payrollItems).values(values).returning();
   }
 
-  static async deleteByRunId(organizationId: string, runId: string) {
-    return await db.delete(payrollItems)
+  static async deleteByRunId(organizationId: string, runId: string, dbClient: DbClient = db) {
+    return await dbClient
+      .delete(payrollItems)
       .where(
         and(
           eq(payrollItems.payrollRunId, runId),
@@ -46,15 +46,15 @@ export class PayrollItemRepository {
       );
   }
 
-  static async findByRunId(organizationId: string, runId: string) {
-    return await db.query.payrollItems.findMany({
+  static async findByRunId(organizationId: string, runId: string, dbClient: DbClient = db) {
+    return await dbClient.query.payrollItems.findMany({
       where: and(
         eq(payrollItems.payrollRunId, runId),
         eq(payrollItems.organizationId, organizationId)
       ),
       with: {
         employee: true,
-      }
+      },
     });
   }
 }

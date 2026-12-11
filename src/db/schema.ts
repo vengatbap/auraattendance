@@ -1,4 +1,4 @@
-import { pgTable, varchar, text, timestamp, jsonb, doublePrecision, uuid, date, integer, boolean, index, unique, numeric } from "drizzle-orm/pg-core";
+import { pgTable, varchar, text, timestamp, jsonb, doublePrecision, uuid, date, integer, boolean, index, unique, uniqueIndex, numeric } from "drizzle-orm/pg-core";
 import { relations, sql } from "drizzle-orm";
 
 export type Status = "ACTIVE" | "INACTIVE" | "ARCHIVED";
@@ -33,6 +33,11 @@ export const organizations = pgTable("organizations", {
   timezone: varchar("timezone", { length: 100 }).notNull().default("UTC"),
   language: varchar("language", { length: 10 }).notNull().default("en"),
   dateFormat: varchar("date_format", { length: 50 }).notNull().default("YYYY-MM-DD"),
+  countryCode: varchar("country_code", { length: 8 }).notNull().default("BH"), // BH, SA, AE, QA, KW, OM, IN, US
+  regionState: varchar("region_state", { length: 32 }), // TN, KL, KA, AP, TS (South India)
+  defaultCurrency: varchar("default_currency", { length: 3 }).notNull().default("BHD"),
+  weekendDays: jsonb("weekend_days").$type<number[]>().default([5, 6]).notNull(), // 0=Sun..6=Sat
+  ramadanModeEnabled: boolean("ramadan_mode_enabled").notNull().default(false),
   isOnboarded: boolean("is_onboarded").notNull().default(false),
   subscriptionPlan: varchar("subscription_plan", { length: 50 }).notNull().default("trial"),
   trialEndsAt: timestamp("trial_ends_at"),
@@ -157,13 +162,16 @@ export const departments = pgTable("departments", {
   version: integer("version").default(1).notNull(),
 }, (table) => [
   index("departments_organization_id_idx").on(table.organizationId),
+  uniqueIndex("departments_org_name_active_unique")
+    .on(table.organizationId, table.name)
+    .where(sql`${table.deletedAt} IS NULL`),
 ]);
 
 export const employees = pgTable("employees", {
   id: uuid("id").primaryKey().defaultRandom(),
   organizationId: uuid("organization_id").references(() => organizations.id, { onDelete: "cascade" }),
-  employeeCode: varchar("employee_code", { length: 100 }).notNull().unique(),
-  governmentId: varchar("government_id", { length: 100 }).notNull().unique(),
+  employeeCode: varchar("employee_code", { length: 100 }).notNull(),
+  governmentId: varchar("government_id", { length: 100 }).notNull(),
   name: varchar("name", { length: 255 }).notNull(),
   siteId: uuid("site_id").references(() => sites.id, { onDelete: "set null" }),
   department: varchar("department", { length: 255 }),
@@ -171,6 +179,20 @@ export const employees = pgTable("employees", {
   designation: varchar("designation", { length: 255 }),
   phone: varchar("phone", { length: 50 }),
   email: varchar("email", { length: 255 }),
+  userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
+  managerId: uuid("manager_id"),
+  joiningDate: date("joining_date"),
+  probationEndDate: date("probation_end_date"),
+  confirmationDate: date("confirmation_date"),
+  resignationDate: date("resignation_date"),
+  terminationDate: date("termination_date"),
+  employmentType: varchar("employment_type", { length: 50 }).notNull().default("full_time"), // full_time, part_time, contract
+  nationality: varchar("nationality", { length: 50 }).notNull().default("expat"), // citizen, expat
+  bankName: varchar("bank_name", { length: 150 }),
+  iban: varchar("iban", { length: 64 }),
+  bankIfsc: varchar("bank_ifsc", { length: 32 }),
+  bankAccountNumber: varchar("bank_account_number", { length: 64 }),
+  taxId: varchar("tax_id", { length: 64 }),
   status: varchar("status", { length: 50 }).notNull().default("active"), // "active", "inactive", "suspended", "resigned"
   isActive: boolean("is_active").notNull().default(true),
   enrollmentPhoto: text("enrollment_photo"),
@@ -182,13 +204,21 @@ export const employees = pgTable("employees", {
   index("employees_organization_id_idx").on(table.organizationId),
   index("employees_site_id_idx").on(table.siteId),
   index("employees_department_id_idx").on(table.departmentId),
+  index("employees_org_status_active_idx").on(table.organizationId, table.status, table.isActive),
+  uniqueIndex("employees_org_code_active_unique")
+    .on(table.organizationId, table.employeeCode)
+    .where(sql`${table.deletedAt} IS NULL`),
+  uniqueIndex("employees_org_gov_id_active_unique")
+    .on(table.organizationId, table.governmentId)
+    .where(sql`${table.deletedAt} IS NULL`),
 ]);
 
 export const faceProfiles = pgTable("face_profiles", {
   id: uuid("id").primaryKey().defaultRandom(),
   organizationId: uuid("organization_id").references(() => organizations.id, { onDelete: "cascade" }),
   employeeId: uuid("employee_id").notNull().references(() => employees.id, { onDelete: "cascade" }),
-  embedding: jsonb("embedding").notNull(), // Store as array of numbers
+  embedding: jsonb("embedding").notNull(), // EncryptedPayload (AES-256-GCM) or legacy number[]
+  modelVersion: varchar("model_version", { length: 100 }).notNull().default("vladmandic-face-api-1.7.15"),
   version: integer("version").notNull().default(1),
   isActive: boolean("is_active").notNull().default(true),
   createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -196,6 +226,25 @@ export const faceProfiles = pgTable("face_profiles", {
 }, (table) => [
   index("face_profiles_organization_id_idx").on(table.organizationId),
   index("face_profiles_employee_id_idx").on(table.employeeId),
+  index("face_profiles_org_active_idx").on(table.organizationId, table.isActive),
+]);
+
+export const kioskDevices = pgTable("kiosk_devices", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+  siteId: uuid("site_id").references(() => sites.id, { onDelete: "set null" }),
+  name: varchar("name", { length: 255 }).notNull(),
+  deviceCode: varchar("device_code", { length: 100 }).notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  isActive: boolean("is_active").notNull().default(true),
+  lastSyncAt: timestamp("last_sync_at"),
+  revokedAt: timestamp("revoked_at"),
+  createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => [
+  index("kiosk_devices_org_idx").on(table.organizationId),
+  unique("kiosk_devices_org_code_unique").on(table.organizationId, table.deviceCode),
 ]);
 
 export const faceProfileImages = pgTable("face_profile_images", {
@@ -229,7 +278,7 @@ export const attendanceCredentials = pgTable("attendance_credentials", {
 export const attendanceLogs = pgTable("attendance_logs", {
   id: uuid("id").primaryKey().defaultRandom(),
   organizationId: uuid("organization_id").references(() => organizations.id, { onDelete: "cascade" }),
-  employeeId: uuid("employee_id").notNull().references(() => employees.id, { onDelete: "cascade" }),
+  employeeId: uuid("employee_id").notNull().references(() => employees.id, { onDelete: "restrict" }),
   siteId: uuid("site_id").references(() => sites.id),
   date: date("date").notNull(),
   checkInTime: timestamp("check_in_time"),
@@ -256,6 +305,8 @@ export const attendanceLogs = pgTable("attendance_logs", {
   version: integer("version").default(1).notNull(),
 }, (table) => [
   index("attendance_logs_organization_id_idx").on(table.organizationId),
+  index("attendance_logs_org_date_idx").on(table.organizationId, table.date),
+  index("attendance_logs_org_created_idx").on(table.organizationId, table.createdAt),
   index("attendance_logs_employee_date_idx").on(table.employeeId, table.date),
   index("attendance_logs_site_date_idx").on(table.siteId, table.date),
 ]);
@@ -327,12 +378,13 @@ export const auditLogs = pgTable("audit_logs", {
 export const systemSettings = pgTable("system_settings", {
   id: uuid("id").primaryKey().defaultRandom(),
   organizationId: uuid("organization_id").references(() => organizations.id, { onDelete: "cascade" }),
-  key: varchar("key", { length: 255 }).notNull().unique(),
+  key: varchar("key", { length: 255 }).notNull(),
   value: jsonb("value").notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
   version: integer("version").default(1).notNull(),
 }, (table) => [
   index("system_settings_organization_id_idx").on(table.organizationId),
+  unique("system_settings_org_key_unique").on(table.organizationId, table.key),
 ]);
 
 export const sessions = pgTable("sessions", {
@@ -459,6 +511,7 @@ export const leaveBalances = pgTable("leave_balances", {
   leaveTypeId: uuid("leave_type_id").notNull().references(() => leaveTypes.id, { onDelete: "cascade" }),
   year: integer("year").notNull(),
   allocatedDays: doublePrecision("allocated_days").notNull().default(0),
+  carriedForwardDays: doublePrecision("carried_forward_days").notNull().default(0),
   usedDays: doublePrecision("used_days").notNull().default(0),
   pendingDays: doublePrecision("pending_days").notNull().default(0),
   status: varchar("status", { length: 50 }).notNull().default("ACTIVE"),
@@ -472,6 +525,24 @@ export const leaveBalances = pgTable("leave_balances", {
   index("leave_balances_org_idx").on(table.organizationId),
   index("leave_balances_employee_idx").on(table.employeeId),
   unique("leave_balances_org_emp_type_year_unique").on(table.organizationId, table.employeeId, table.leaveTypeId, table.year),
+]);
+
+export const leaveTransactions = pgTable("leave_transactions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+  employeeId: uuid("employee_id").notNull().references(() => employees.id, { onDelete: "restrict" }),
+  leaveTypeId: uuid("leave_type_id").notNull().references(() => leaveTypes.id, { onDelete: "restrict" }),
+  leaveRequestId: uuid("leave_request_id").references(() => leaveRequests.id, { onDelete: "set null" }),
+  year: integer("year").notNull(),
+  transactionType: varchar("transaction_type", { length: 50 }).notNull(), // ALLOCATION, PENDING_RESERVE, APPROVAL_DEBIT, REJECTION_RELEASE, CANCELLATION_REFUND, ADJUSTMENT
+  daysDelta: numeric("days_delta", { precision: 8, scale: 2 }).notNull(),
+  balanceSnapshot: jsonb("balance_snapshot").notNull(),
+  reason: text("reason"),
+  performedBy: uuid("performed_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  index("leave_transactions_org_idx").on(table.organizationId),
+  index("leave_transactions_emp_idx").on(table.employeeId, table.year),
 ]);
 
 export const leaveRequests = pgTable("leave_requests", {
@@ -560,11 +631,11 @@ export const leaveRequestRelations = relations(leaveRequests, ({ one }) => ({
 export const salarySettings = pgTable("salary_settings", {
   id: uuid("id").primaryKey().defaultRandom(),
   organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
-  employeeId: uuid("employee_id").notNull().references(() => employees.id, { onDelete: "cascade" }),
+  employeeId: uuid("employee_id").notNull().references(() => employees.id, { onDelete: "restrict" }),
   currency: varchar("currency", { length: 3 }).notNull(),
   payFrequency: varchar("pay_frequency", { length: 50 }).notNull().default("monthly"),
-  basicSalary: numeric("basic_salary", { precision: 14, scale: 2 }).notNull(),
-  overtimeRate: numeric("overtime_rate", { precision: 14, scale: 2 }).notNull().default("0"),
+  basicSalary: numeric("basic_salary", { precision: 18, scale: 4 }).notNull(),
+  overtimeRate: numeric("overtime_rate", { precision: 18, scale: 4 }).notNull().default("0"),
   workingDaysPerPeriod: numeric("working_days_per_period", { precision: 5, scale: 2 }).notNull().default("22"),
   workingHoursPerDay: numeric("working_hours_per_day", { precision: 5, scale: 2 }).notNull().default("8"),
   fixedAllowances: jsonb("fixed_allowances").default(sql`'[]'::jsonb`).notNull(),
@@ -611,9 +682,9 @@ export const payrollRuns = pgTable("payroll_runs", {
   payrollPeriodId: uuid("payroll_period_id").notNull().references(() => payrollPeriods.id, { onDelete: "cascade" }),
   status: varchar("status", { length: 50 }).notNull().default("DRAFT"),
   employeeCount: integer("employee_count").notNull().default(0),
-  grossTotal: numeric("gross_total", { precision: 14, scale: 2 }).notNull().default("0"),
-  deductionTotal: numeric("deduction_total", { precision: 14, scale: 2 }).notNull().default("0"),
-  netTotal: numeric("net_total", { precision: 14, scale: 2 }).notNull().default("0"),
+  grossTotal: numeric("gross_total", { precision: 18, scale: 4 }).notNull().default("0"),
+  deductionTotal: numeric("deduction_total", { precision: 18, scale: 4 }).notNull().default("0"),
+  netTotal: numeric("net_total", { precision: 18, scale: 4 }).notNull().default("0"),
   calculatedAt: timestamp("calculated_at"),
   approvedAt: timestamp("approved_at"),
   paidAt: timestamp("paid_at"),
@@ -632,20 +703,20 @@ export const payrollItems = pgTable("payroll_items", {
   id: uuid("id").primaryKey().defaultRandom(),
   organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
   payrollRunId: uuid("payroll_run_id").notNull().references(() => payrollRuns.id, { onDelete: "cascade" }),
-  employeeId: uuid("employee_id").notNull().references(() => employees.id, { onDelete: "cascade" }),
-  salarySettingId: uuid("salary_setting_id").notNull().references(() => salarySettings.id, { onDelete: "cascade" }),
-  basicSalary: numeric("basic_salary", { precision: 14, scale: 2 }).notNull(),
+  employeeId: uuid("employee_id").notNull().references(() => employees.id, { onDelete: "restrict" }),
+  salarySettingId: uuid("salary_setting_id").notNull().references(() => salarySettings.id, { onDelete: "restrict" }),
+  basicSalary: numeric("basic_salary", { precision: 18, scale: 4 }).notNull(),
   presentDays: numeric("present_days", { precision: 5, scale: 2 }).notNull().default("0"),
   paidLeaveDays: numeric("paid_leave_days", { precision: 5, scale: 2 }).notNull().default("0"),
   unpaidLeaveDays: numeric("unpaid_leave_days", { precision: 5, scale: 2 }).notNull().default("0"),
   absentDays: numeric("absent_days", { precision: 5, scale: 2 }).notNull().default("0"),
   overtimeHours: numeric("overtime_hours", { precision: 5, scale: 2 }).notNull().default("0"),
-  overtimeAmount: numeric("overtime_amount", { precision: 14, scale: 2 }).notNull().default("0"),
-  allowanceAmount: numeric("allowance_amount", { precision: 14, scale: 2 }).notNull().default("0"),
-  deductionAmount: numeric("deduction_amount", { precision: 14, scale: 2 }).notNull().default("0"),
-  unpaidAbsenceAmount: numeric("unpaid_absence_amount", { precision: 14, scale: 2 }).notNull().default("0"),
-  grossPay: numeric("gross_pay", { precision: 14, scale: 2 }).notNull().default("0"),
-  netPay: numeric("net_pay", { precision: 14, scale: 2 }).notNull().default("0"),
+  overtimeAmount: numeric("overtime_amount", { precision: 18, scale: 4 }).notNull().default("0"),
+  allowanceAmount: numeric("allowance_amount", { precision: 18, scale: 4 }).notNull().default("0"),
+  deductionAmount: numeric("deduction_amount", { precision: 18, scale: 4 }).notNull().default("0"),
+  unpaidAbsenceAmount: numeric("unpaid_absence_amount", { precision: 18, scale: 4 }).notNull().default("0"),
+  grossPay: numeric("gross_pay", { precision: 18, scale: 4 }).notNull().default("0"),
+  netPay: numeric("net_pay", { precision: 18, scale: 4 }).notNull().default("0"),
   calculationSnapshot: jsonb("calculation_snapshot").notNull(),
   version: integer("version").default(1).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -657,20 +728,21 @@ export const payrollItems = pgTable("payroll_items", {
   index("payroll_items_org_idx").on(table.organizationId),
   index("payroll_items_run_idx").on(table.payrollRunId),
   index("payroll_items_emp_idx").on(table.employeeId),
+  unique("payroll_items_run_emp_unique").on(table.payrollRunId, table.employeeId),
 ]);
 
 export const payslips = pgTable("payslips", {
   id: uuid("id").primaryKey().defaultRandom(),
   organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
   payrollRunId: uuid("payroll_run_id").notNull().references(() => payrollRuns.id, { onDelete: "cascade" }),
-  employeeId: uuid("employee_id").notNull().references(() => employees.id, { onDelete: "cascade" }),
+  employeeId: uuid("employee_id").notNull().references(() => employees.id, { onDelete: "restrict" }),
   payrollItemId: uuid("payroll_item_id").notNull().references(() => payrollItems.id, { onDelete: "cascade" }),
   payslipNumber: varchar("payslip_number", { length: 100 }).notNull(),
   periodStart: date("period_start").notNull(),
   periodEnd: date("period_end").notNull(),
-  grossPay: numeric("gross_pay", { precision: 14, scale: 2 }).notNull(),
-  totalDeductions: numeric("total_deductions", { precision: 14, scale: 2 }).notNull(),
-  netPay: numeric("net_pay", { precision: 14, scale: 2 }).notNull(),
+  grossPay: numeric("gross_pay", { precision: 18, scale: 4 }).notNull(),
+  totalDeductions: numeric("total_deductions", { precision: 18, scale: 4 }).notNull(),
+  netPay: numeric("net_pay", { precision: 18, scale: 4 }).notNull(),
   currency: varchar("currency", { length: 3 }).notNull(),
   status: varchar("status", { length: 50 }).notNull().default("LOCKED"),
   issuedAt: timestamp("issued_at").defaultNow(),
@@ -684,6 +756,7 @@ export const payslips = pgTable("payslips", {
   index("payslips_org_idx").on(table.organizationId),
   index("payslips_emp_idx").on(table.employeeId),
   unique("payslips_org_number_unique").on(table.organizationId, table.payslipNumber),
+  unique("payslips_run_emp_unique").on(table.payrollRunId, table.employeeId),
 ]);
 
 export const salarySettingRelations = relations(salarySettings, ({ one }) => ({
@@ -719,4 +792,218 @@ export const payslipRelations = relations(payslips, ({ one }) => ({
 export const attendanceCredentialRelations = relations(attendanceCredentials, ({ one }) => ({
   organization: one(organizations, { fields: [attendanceCredentials.organizationId], references: [organizations.id] }),
   employee: one(employees, { fields: [attendanceCredentials.employeeId], references: [employees.id] }),
+}));
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PHASE 3: Employee Lifecycle, Documents Vault, Notifications & Multi-Level Approvals
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const employeeLifecycleEvents = pgTable("employee_lifecycle_events", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+  employeeId: uuid("employee_id").notNull().references(() => employees.id, { onDelete: "cascade" }),
+  eventType: varchar("event_type", { length: 50 }).notNull(), // JOINING, PROBATION_START, CONFIRMATION, PROMOTION, TRANSFER, SALARY_REVISION, RESIGNATION, TERMINATION, REJOINING
+  effectiveDate: date("effective_date").notNull(),
+  notes: text("notes"),
+  metadata: jsonb("metadata").default(sql`'{}'::jsonb`).notNull(),
+  performedBy: uuid("performed_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  index("emp_lifecycle_org_idx").on(table.organizationId),
+  index("emp_lifecycle_emp_idx").on(table.employeeId, table.effectiveDate),
+]);
+
+export const employeeDocuments = pgTable("employee_documents", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+  employeeId: uuid("employee_id").notNull().references(() => employees.id, { onDelete: "cascade" }),
+  documentType: varchar("document_type", { length: 50 }).notNull(), // CPR, IQAMA, EMIRATES_ID, QID, CIVIL_ID, PASSPORT, VISA, AADHAAR, PAN, UAN, CONTRACT, OTHER
+  documentNumber: varchar("document_number", { length: 120 }).notNull(),
+  title: varchar("title", { length: 255 }).notNull(),
+  issueDate: date("issue_date"),
+  expiryDate: date("expiry_date"),
+  storageUrl: text("storage_url"),
+  status: varchar("status", { length: 30 }).notNull().default("ACTIVE"), // ACTIVE, EXPIRING_SOON, EXPIRED, ARCHIVED
+  uploadedBy: uuid("uploaded_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  deletedAt: timestamp("deleted_at"),
+}, (table) => [
+  index("emp_docs_org_idx").on(table.organizationId),
+  index("emp_docs_emp_idx").on(table.employeeId),
+  index("emp_docs_expiry_idx").on(table.organizationId, table.expiryDate),
+]);
+
+export const notifications = pgTable("notifications", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  organizationId: uuid("organization_id").references(() => organizations.id, { onDelete: "cascade" }),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  title: varchar("title", { length: 255 }).notNull(),
+  body: text("body").notNull(),
+  category: varchar("category", { length: 50 }).notNull().default("SYSTEM"), // LEAVE, APPROVAL, PAYROLL, ATTENDANCE, DOCUMENT_EXPIRY, SYSTEM
+  entityType: varchar("entity_type", { length: 80 }),
+  entityId: uuid("entity_id"),
+  isRead: boolean("is_read").notNull().default(false),
+  readAt: timestamp("read_at"),
+  emailStatus: varchar("email_status", { length: 30 }).notNull().default("SKIPPED"), // SKIPPED, SENT, FAILED
+  emailError: text("email_error"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  index("notifications_user_read_idx").on(table.userId, table.isRead, table.createdAt),
+  index("notifications_org_idx").on(table.organizationId),
+]);
+
+export interface ApprovalPolicyLevel {
+  level: number;
+  label: string;
+  approverRole: "manager" | "admin" | "super_admin";
+  escalateAfterHours?: number;
+}
+
+export const approvalPolicies = pgTable("approval_policies", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+  entityType: varchar("entity_type", { length: 50 }).notNull(), // LEAVE, ATTENDANCE_ADJUSTMENT, OVERTIME, SHIFT_SWAP, PROFILE_CHANGE
+  name: varchar("name", { length: 255 }).notNull(),
+  levels: jsonb("levels").$type<ApprovalPolicyLevel[]>().notNull(),
+  isActive: boolean("is_active").notNull().default(true),
+  createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => [
+  index("approval_policies_org_idx").on(table.organizationId),
+  unique("approval_policies_org_entity_unique").on(table.organizationId, table.entityType),
+]);
+
+export const approvalRequests = pgTable("approval_requests", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+  policyId: uuid("policy_id").references(() => approvalPolicies.id, { onDelete: "set null" }),
+  entityType: varchar("entity_type", { length: 50 }).notNull(),
+  entityId: uuid("entity_id").notNull(),
+  requesterUserId: uuid("requester_user_id").references(() => users.id, { onDelete: "set null" }),
+  employeeId: uuid("employee_id").references(() => employees.id, { onDelete: "set null" }),
+  title: varchar("title", { length: 255 }).notNull(),
+  summary: text("summary"),
+  currentLevel: integer("current_level").notNull().default(1),
+  totalLevels: integer("total_levels").notNull().default(1),
+  status: varchar("status", { length: 30 }).notNull().default("PENDING"), // PENDING, APPROVED, REJECTED, CANCELLED
+  metadata: jsonb("metadata").default(sql`'{}'::jsonb`).notNull(),
+  resolvedAt: timestamp("resolved_at"),
+  version: integer("version").notNull().default(1),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => [
+  index("approval_requests_org_status_idx").on(table.organizationId, table.status),
+  index("approval_requests_entity_idx").on(table.entityType, table.entityId),
+]);
+
+export const approvalSteps = pgTable("approval_steps", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+  approvalRequestId: uuid("approval_request_id").notNull().references(() => approvalRequests.id, { onDelete: "cascade" }),
+  level: integer("level").notNull(),
+  label: varchar("label", { length: 120 }).notNull(),
+  requiredRole: varchar("required_role", { length: 50 }).notNull(),
+  delegatedToUserId: uuid("delegated_to_user_id").references(() => users.id, { onDelete: "set null" }),
+  status: varchar("status", { length: 30 }).notNull().default("PENDING"), // PENDING, APPROVED, REJECTED, SKIPPED, DELEGATED
+  decidedByUserId: uuid("decided_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  comment: text("comment"),
+  dueAt: timestamp("due_at"),
+  decidedAt: timestamp("decided_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  index("approval_steps_req_idx").on(table.approvalRequestId, table.level),
+  index("approval_steps_org_status_idx").on(table.organizationId, table.status),
+]);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PHASE 4: Shift Scheduling, Public Holidays & Roster Management
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const publicHolidays = pgTable("public_holidays", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+  date: date("date").notNull(),
+  name: varchar("name", { length: 255 }).notNull(),
+  countryCode: varchar("country_code", { length: 8 }),
+  regionState: varchar("region_state", { length: 32 }),
+  isPaid: boolean("is_paid").notNull().default(true),
+  overtimeMultiplier: numeric("overtime_multiplier", { precision: 4, scale: 2 }).notNull().default("2.00"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  index("public_holidays_org_date_idx").on(table.organizationId, table.date),
+  unique("public_holidays_org_date_unique").on(table.organizationId, table.date),
+]);
+
+export const shiftTemplates = pgTable("shift_templates", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+  code: varchar("code", { length: 40 }).notNull(),
+  name: varchar("name", { length: 255 }).notNull(),
+  shiftType: varchar("shift_type", { length: 30 }).notNull().default("STANDARD"), // STANDARD, OVERNIGHT, ROTATING, SPLIT, FLEXIBLE
+  startTime: varchar("start_time", { length: 5 }).notNull(), // HH:MM
+  endTime: varchar("end_time", { length: 5 }).notNull(), // HH:MM
+  breakMinutes: integer("break_minutes").notNull().default(60),
+  graceMinutes: integer("grace_minutes").notNull().default(15),
+  minRestHours: integer("min_rest_hours").notNull().default(11),
+  isOvernight: boolean("is_overnight").notNull().default(false),
+  workDays: jsonb("work_days").$type<number[]>().default([0, 1, 2, 3, 4]).notNull(),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  deletedAt: timestamp("deleted_at"),
+}, (table) => [
+  index("shift_templates_org_idx").on(table.organizationId),
+  unique("shift_templates_org_code_unique").on(table.organizationId, table.code),
+]);
+
+export const shiftAssignments = pgTable("shift_assignments", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+  employeeId: uuid("employee_id").notNull().references(() => employees.id, { onDelete: "cascade" }),
+  shiftTemplateId: uuid("shift_template_id").notNull().references(() => shiftTemplates.id, { onDelete: "restrict" }),
+  siteId: uuid("site_id").references(() => sites.id, { onDelete: "set null" }),
+  effectiveDate: date("effective_date").notNull(),
+  endDate: date("end_date"),
+  status: varchar("status", { length: 30 }).notNull().default("PUBLISHED"), // SCHEDULED, PUBLISHED, SWAPPED, CANCELLED
+  notes: text("notes"),
+  createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => [
+  index("shift_assignments_org_idx").on(table.organizationId),
+  index("shift_assignments_emp_date_idx").on(table.employeeId, table.effectiveDate),
+]);
+
+export const shiftSwapRequests = pgTable("shift_swap_requests", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+  requesterEmployeeId: uuid("requester_employee_id").notNull().references(() => employees.id, { onDelete: "cascade" }),
+  targetEmployeeId: uuid("target_employee_id").notNull().references(() => employees.id, { onDelete: "cascade" }),
+  assignmentId: uuid("assignment_id").notNull().references(() => shiftAssignments.id, { onDelete: "cascade" }),
+  swapDate: date("swap_date").notNull(),
+  reason: text("reason").notNull(),
+  status: varchar("status", { length: 30 }).notNull().default("PENDING"), // PENDING, APPROVED, REJECTED, CANCELLED
+  reviewedBy: uuid("reviewed_by").references(() => users.id, { onDelete: "set null" }),
+  reviewedAt: timestamp("reviewed_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  index("shift_swaps_org_status_idx").on(table.organizationId, table.status),
+]);
+
+export const approvalRequestRelations = relations(approvalRequests, ({ many, one }) => ({
+  steps: many(approvalSteps),
+  employee: one(employees, { fields: [approvalRequests.employeeId], references: [employees.id] }),
+  requester: one(users, { fields: [approvalRequests.requesterUserId], references: [users.id] }),
+}));
+
+export const approvalStepRelations = relations(approvalSteps, ({ one }) => ({
+  request: one(approvalRequests, { fields: [approvalSteps.approvalRequestId], references: [approvalRequests.id] }),
+}));
+
+export const shiftAssignmentRelations = relations(shiftAssignments, ({ one }) => ({
+  employee: one(employees, { fields: [shiftAssignments.employeeId], references: [employees.id] }),
+  template: one(shiftTemplates, { fields: [shiftAssignments.shiftTemplateId], references: [shiftTemplates.id] }),
+  site: one(sites, { fields: [shiftAssignments.siteId], references: [sites.id] }),
 }));

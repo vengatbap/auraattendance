@@ -28,6 +28,7 @@ const protectedApiRoutes = [
   "/api/leave",
   "/api/payroll",
   "/api/operations",
+  "/api/kiosk",
 ];
 
 const publicApiRoutes = [

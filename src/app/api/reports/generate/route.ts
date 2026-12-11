@@ -1,25 +1,22 @@
 import { NextRequest } from "next/server";
-import { db } from "@/db";
-import { attendanceLogs, employees, sites } from "@/db/schema";
-import { eq, and, gte, lte } from "drizzle-orm";
 import { getSession, getTenantId } from "@/lib/auth";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
 import { FeatureService, FeatureRegistry } from "@/lib/features";
+import { handleApiError, invalidUuidResponse, isValidUuid } from "@/lib/api-helpers";
+import { ReportRepository } from "@/modules/reports/repository/report.repository";
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 export async function GET(req: NextRequest) {
   try {
     const session = await getSession();
     const tenantId = getTenantId(session);
     if (!session || !tenantId) {
-      return createApiResponse({
-        success: false,
-        message: "Unauthorized",
-        status: 401,
-      });
+      return createApiResponse({ success: false, message: "Unauthorized", status: 401 });
     }
 
-    // RBAC Authorization check
     if (PermissionService.cannot(session, "report.read")) {
       return createApiResponse({
         success: false,
@@ -28,7 +25,6 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // Verify feature flag
     const isFeatureEnabled = await FeatureService.isEnabled(tenantId, FeatureRegistry.REPORTS);
     if (!isFeatureEnabled) {
       return createApiResponse({
@@ -43,26 +39,15 @@ export async function GET(req: NextRequest) {
     const month = req.nextUrl.searchParams.get("month");
     const siteId = req.nextUrl.searchParams.get("siteId");
 
+    if (siteId && !isValidUuid(siteId)) {
+      return invalidUuidResponse("siteId");
+    }
+
     if (type === "daily" && date) {
-      // Daily Attendance Report
-      const logs = await db
-        .select({
-          employeeName: employees.name,
-          employeeId: employees.employeeCode,
-          checkInTime: attendanceLogs.checkInTime,
-          checkOutTime: attendanceLogs.checkOutTime,
-          siteName: sites.name,
-        })
-        .from(attendanceLogs)
-        .innerJoin(employees, eq(employees.id, attendanceLogs.employeeId))
-        .leftJoin(sites, eq(sites.id, attendanceLogs.siteId))
-        .where(
-          and(
-            eq(attendanceLogs.organizationId, tenantId),
-            eq(attendanceLogs.date, date),
-            siteId ? eq(attendanceLogs.siteId, siteId) : undefined
-          )
-        );
+      if (!ISO_DATE_RE.test(date)) {
+        return createApiResponse({ success: false, message: "Invalid date format (YYYY-MM-DD)", status: 400 });
+      }
+      const logs = await ReportRepository.getDailyAttendanceReport(tenantId, date, siteId);
 
       return createApiResponse({
         success: true,
@@ -72,44 +57,53 @@ export async function GET(req: NextRequest) {
           date,
           data: logs.map((log) => ({
             ...log,
-            hours: log.checkInTime && log.checkOutTime 
-              ? ((new Date(log.checkOutTime).getTime() - new Date(log.checkInTime).getTime()) / (1000 * 60 * 60)).toFixed(2)
-              : "0.00",
+            hours:
+              log.checkInTime && log.checkOutTime
+                ? Math.max(
+                    0,
+                    (new Date(log.checkOutTime).getTime() - new Date(log.checkInTime).getTime()) /
+                      (1000 * 60 * 60)
+                  ).toFixed(2)
+                : "0.00",
           })),
         },
       });
     }
 
     if (type === "monthly" && month) {
-      // Monthly Attendance Report
-      const [year, monthNum] = month.split("-");
-      const startDate = `${year}-${monthNum}-01`;
-      const endDate = new Date(parseInt(year), parseInt(monthNum), 0).toISOString().split("T")[0];
+      if (!MONTH_RE.test(month)) {
+        return createApiResponse({ success: false, message: "Invalid month format (YYYY-MM)", status: 400 });
+      }
+      const [yearStr, monthStr] = month.split("-");
+      const yearNum = Number(yearStr);
+      const monthNum = Number(monthStr);
+      const startDate = `${yearStr}-${monthStr}-01`;
+      // Use UTC date math to avoid dropping the last day of the month in UTC+ timezones
+      const lastDay = new Date(Date.UTC(yearNum, monthNum, 0)).getUTCDate();
+      const endDate = `${yearStr}-${monthStr}-${String(lastDay).padStart(2, "0")}`;
 
-      const logs = await db
-        .select({
-          employeeName: employees.name,
-          employeeId: employees.employeeCode,
-          status: attendanceLogs.status,
-          checkInTime: attendanceLogs.checkInTime,
-          checkOutTime: attendanceLogs.checkOutTime,
-        })
-        .from(attendanceLogs)
-        .innerJoin(employees, eq(employees.id, attendanceLogs.employeeId))
-        .where(
-          and(
-            eq(attendanceLogs.organizationId, tenantId),
-            gte(attendanceLogs.date, startDate),
-            lte(attendanceLogs.date, endDate),
-            siteId ? eq(attendanceLogs.siteId, siteId) : undefined
-          )
-        );
+      const logs = await ReportRepository.getMonthlyAttendanceReport(
+        tenantId,
+        startDate,
+        endDate,
+        siteId
+      );
 
-      // Aggregate by employee
-      const summary: Record<string, { employeeName: string; employeeId: string; present: number; absent: number; late: number; workingHours: number }> = {};
+      const summary: Record<
+        string,
+        {
+          employeeName: string;
+          employeeId: string;
+          present: number;
+          absent: number;
+          late: number;
+          workingHours: number;
+        }
+      > = {};
+
       logs.forEach((log) => {
-        if (!summary[log.employeeId]) {
-          summary[log.employeeId] = {
+        if (!summary[log.employeeUuid]) {
+          summary[log.employeeUuid] = {
             employeeName: log.employeeName,
             employeeId: log.employeeId,
             present: 0,
@@ -118,13 +112,17 @@ export async function GET(req: NextRequest) {
             workingHours: 0,
           };
         }
-        if (log.status === "present") summary[log.employeeId].present++;
-        else if (log.status === "absent") summary[log.employeeId].absent++;
-        else if (log.status === "late") summary[log.employeeId].late++;
+        if (log.status === "present") summary[log.employeeUuid].present++;
+        else if (log.status === "absent") summary[log.employeeUuid].absent++;
+        else if (log.status === "late") summary[log.employeeUuid].late++;
 
         if (log.checkInTime && log.checkOutTime) {
-          const hours = (new Date(log.checkOutTime).getTime() - new Date(log.checkInTime).getTime()) / (1000 * 60 * 60);
-          summary[log.employeeId].workingHours += hours;
+          const hours = Math.max(
+            0,
+            (new Date(log.checkOutTime).getTime() - new Date(log.checkInTime).getTime()) /
+              (1000 * 60 * 60)
+          );
+          summary[log.employeeUuid].workingHours += hours;
         }
       });
 
@@ -143,31 +141,29 @@ export async function GET(req: NextRequest) {
     }
 
     if (type === "site" && date) {
-      // Site Attendance Report
-      const logs = await db
-        .select({
-          siteName: sites.name,
-          siteId: sites.id,
-          employeeName: employees.name,
-          employeeId: employees.employeeCode,
-          checkInTime: attendanceLogs.checkInTime,
-          checkOutTime: attendanceLogs.checkOutTime,
-        })
-        .from(attendanceLogs)
-        .innerJoin(employees, eq(employees.id, attendanceLogs.employeeId))
-        .leftJoin(sites, eq(sites.id, attendanceLogs.siteId))
-        .where(
-          and(
-            eq(attendanceLogs.organizationId, tenantId),
-            eq(attendanceLogs.date, date)
-          )
-        );
+      if (!ISO_DATE_RE.test(date)) {
+        return createApiResponse({ success: false, message: "Invalid date format (YYYY-MM-DD)", status: 400 });
+      }
+      const logs = await ReportRepository.getSiteAttendanceReport(tenantId, date);
 
-      // Group by site
-      const summary: Record<string, { siteName: string; siteId: string | null; todaysAttendance: number; employees: string[]; totalHours: number }> = {};
+      const summary: Record<
+        string,
+        {
+          siteName: string;
+          siteId: string | null;
+          todaysAttendance: number;
+          employees: string[];
+          totalHours: number;
+        }
+      > = {};
+
       logs.forEach((log) => {
-        if (!summary[log.siteId || "unknown"]) {
-          summary[log.siteId || "unknown"] = {
+        // Do not count explicit absent records as present attendance
+        if (log.status === "absent") return;
+
+        const key = log.siteId || "unknown";
+        if (!summary[key]) {
+          summary[key] = {
             siteName: log.siteName || "Unknown Site",
             siteId: log.siteId,
             todaysAttendance: 0,
@@ -175,12 +171,16 @@ export async function GET(req: NextRequest) {
             totalHours: 0,
           };
         }
-        summary[log.siteId || "unknown"].todaysAttendance++;
-        summary[log.siteId || "unknown"].employees.push(log.employeeName);
+        summary[key].todaysAttendance++;
+        summary[key].employees.push(log.employeeName);
 
         if (log.checkInTime && log.checkOutTime) {
-          const hours = (new Date(log.checkOutTime).getTime() - new Date(log.checkInTime).getTime()) / (1000 * 60 * 60);
-          summary[log.siteId || "unknown"].totalHours += hours;
+          const hours = Math.max(
+            0,
+            (new Date(log.checkOutTime).getTime() - new Date(log.checkInTime).getTime()) /
+              (1000 * 60 * 60)
+          );
+          summary[key].totalHours += hours;
         }
       });
 
@@ -204,11 +204,6 @@ export async function GET(req: NextRequest) {
       status: 400,
     });
   } catch (error) {
-    console.error("Error generating report:", error);
-    return createApiResponse({
-      success: false,
-      message: "Failed to generate report",
-      status: 500,
-    });
+    return handleApiError(error, "Failed to generate report", "GET /api/reports/generate");
   }
 }

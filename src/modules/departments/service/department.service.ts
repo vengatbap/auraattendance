@@ -33,7 +33,7 @@ export const departmentService = {
 
     const newDept = await departmentRepository.create(organizationId, parsed.data);
 
-    void AuditService.log({
+    await AuditService.log({
       organizationId,
       userId: adminUserId ?? null,
       action: "create",
@@ -61,7 +61,7 @@ export const departmentService = {
 
     const updated = await departmentRepository.update(id, organizationId, parsed.data);
 
-    void AuditService.log({
+    await AuditService.log({
       organizationId,
       userId: adminUserId ?? null,
       action: "update",
@@ -79,7 +79,7 @@ export const departmentService = {
 
     await departmentRepository.delete(id, organizationId);
 
-    void AuditService.log({
+    await AuditService.log({
       organizationId,
       userId: adminUserId ?? null,
       action: "delete",

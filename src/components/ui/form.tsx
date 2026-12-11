@@ -1,24 +1,36 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+"use client";
+
 import * as React from "react";
-import { Controller, FieldValues, UseFormReturn, FormProvider, useFormContext } from "react-hook-form";
+import {
+  Controller,
+  FieldValues,
+  UseFormReturn,
+  FormProvider,
+  useFormContext,
+} from "react-hook-form";
 import { cn } from "@/lib/utils";
 
-// Provider component that supplies RHF context to children.
-// Do not render a <form> element here to avoid nested <form> issues.
-export const Form = ({
+interface FormFieldContextValue {
+  name: string;
+}
+
+const FormFieldContext = React.createContext<FormFieldContextValue | null>(null);
+
+// Supports both <Form form={form}> and standard shadcn <Form {...form}>
+export function Form<T extends FieldValues = FieldValues>({
   children,
   form,
-}: React.PropsWithChildren<{
-  form?: UseFormReturn<any>;
-}>) => {
-  // If a form instance is provided, wrap with FormProvider so children can use RHF hooks via context.
+  ...rest
+}: React.PropsWithChildren<{ form?: UseFormReturn<T> } & Record<string, any>>) {
   if (form) {
     return <FormProvider {...form}>{children}</FormProvider>;
   }
-
-  // If no form instance is provided, assume consumers use useFormContext() themselves.
+  if (rest && typeof rest.handleSubmit === "function" && rest.control) {
+    return <FormProvider {...(rest as unknown as UseFormReturn<T>)}>{children}</FormProvider>;
+  }
   return <>{children}</>;
-};
+}
 
 export const FormField = <T extends FieldValues>({
   control,
@@ -30,11 +42,13 @@ export const FormField = <T extends FieldValues>({
   render: (props: { field: any }) => React.ReactElement;
 }) => {
   return (
-    <Controller
-      control={control}
-      name={name as string}
-      render={({ field }) => render({ field })}
-    />
+    <FormFieldContext.Provider value={{ name: name as string }}>
+      <Controller
+        control={control}
+        name={name as string}
+        render={({ field }) => render({ field })}
+      />
+    </FormFieldContext.Provider>
   );
 };
 
@@ -72,13 +86,28 @@ export const FormMessage = ({
   children,
   className,
   ...props
-}: React.HTMLAttributes<HTMLParagraphElement>) => (
-  <p className={cn("text-sm text-destructive", className)} {...props}>
-    {children}
-  </p>
-);
+}: React.HTMLAttributes<HTMLParagraphElement>) => {
+  const fieldContext = React.useContext(FormFieldContext);
+  const formContext = useFormContext();
 
-// Export a type that matches the usage in the login page
+  let errorMessage: string | undefined;
+  if (fieldContext?.name && formContext?.getFieldState) {
+    const fieldState = formContext.getFieldState(fieldContext.name, formContext.formState);
+    if (fieldState.error?.message) {
+      errorMessage = String(fieldState.error.message);
+    }
+  }
+
+  const body = children ?? errorMessage;
+  if (!body) return null;
+
+  return (
+    <p className={cn("text-sm text-red-400", className)} {...props}>
+      {body}
+    </p>
+  );
+};
+
 export type FormComponents = {
   Form: typeof Form;
   FormField: typeof FormField;

@@ -1,20 +1,30 @@
-import { getSession, requireTenantContext } from "@/lib/auth";
+import { requireActiveTenantContext } from "@/lib/auth";
 import { PermissionService } from "@/modules/permissions/service/permission.service";
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { PayrollRunRepository } from "@/modules/payroll/repository/payroll-run.repository";
+import { PayrollItemRepository } from "@/modules/payroll/repository/payroll-item.repository";
+import { formatMoneyDisplay } from "@/modules/payroll/services/money.service";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { AlertCircle, Play, Plus } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
 export default async function PayrollOverviewPage() {
-  const session = await requireTenantContext();
+  const session = await requireActiveTenantContext();
   if (PermissionService.cannot(session, "payroll.read")) {
     redirect("/dashboard");
   }
 
   const latestRun = await PayrollRunRepository.findLatest(session.organizationId);
+  let runCurrency = "USD";
+  if (latestRun) {
+    const items = await PayrollItemRepository.findByRunId(session.organizationId, latestRun.id);
+    const snap = items[0]?.calculationSnapshot as { salary?: { currency?: string } } | undefined;
+    if (snap?.salary?.currency) {
+      runCurrency = snap.salary.currency;
+    }
+  }
 
   return (
     <div className="p-6 max-w-5xl mx-auto space-y-6">
@@ -91,15 +101,15 @@ export default async function PayrollOverviewPage() {
             <CardContent className="space-y-4">
               <div className="flex justify-between border-b pb-2">
                 <span className="text-muted-foreground">Gross Payroll</span>
-                <span className="font-medium">${latestRun.grossTotal || "0.00"}</span>
+                <span className="font-medium">{formatMoneyDisplay(latestRun.grossTotal, runCurrency)}</span>
               </div>
               <div className="flex justify-between border-b pb-2">
                 <span className="text-muted-foreground">Total Deductions</span>
-                <span className="font-medium">${latestRun.deductionTotal || "0.00"}</span>
+                <span className="font-medium">{formatMoneyDisplay(latestRun.deductionTotal, runCurrency)}</span>
               </div>
               <div className="flex justify-between font-bold text-lg pt-2">
                 <span>Net Payroll</span>
-                <span>${latestRun.netTotal || "0.00"}</span>
+                <span>{formatMoneyDisplay(latestRun.netTotal, runCurrency)}</span>
               </div>
             </CardContent>
           </Card>

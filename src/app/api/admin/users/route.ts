@@ -1,11 +1,11 @@
+import { NextRequest } from "next/server";
 import { getSession } from "@/lib/auth";
-import { db } from "@/db";
-import { users, organizations } from "@/db/schema";
-import { eq, desc } from "drizzle-orm";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
+import { handleApiError } from "@/lib/api-helpers";
+import { organizationRepository } from "@/modules/platform/organizations/repository/organization.repository";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const session = await getSession();
     if (!session) {
@@ -16,7 +16,6 @@ export async function GET() {
       });
     }
 
-    // RBAC Authorization check
     if (PermissionService.cannot(session, "platform.users.read")) {
       return createApiResponse({
         success: false,
@@ -25,19 +24,12 @@ export async function GET() {
       });
     }
 
-    // Fetch only platform users (users registered in our login portal)
-    const allUsers = await db
-      .select({
-        id: users.id,
-        name: users.name,
-        email: users.email,
-        role: users.role,
-        createdAt: users.createdAt,
-        organizationName: organizations.name,
-      })
-      .from(users)
-      .leftJoin(organizations, eq(users.organizationId, organizations.id))
-      .orderBy(desc(users.createdAt));
+    const rawLimit = Number.parseInt(req.nextUrl.searchParams.get("limit") || "100", 10);
+    const rawOffset = Number.parseInt(req.nextUrl.searchParams.get("offset") || "0", 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 200) : 100;
+    const offset = Number.isFinite(rawOffset) ? Math.max(rawOffset, 0) : 0;
+
+    const allUsers = await organizationRepository.listPlatformUsers(limit, offset);
 
     return createApiResponse({
       success: true,
@@ -45,11 +37,6 @@ export async function GET() {
       data: allUsers,
     });
   } catch (error) {
-    console.error("Failed to fetch platform users:", error);
-    return createApiResponse({
-      success: false,
-      message: "Failed to fetch platform users",
-      status: 500,
-    });
+    return handleApiError(error, "Failed to fetch platform users", "GET /api/admin/users");
   }
 }

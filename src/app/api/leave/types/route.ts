@@ -4,8 +4,8 @@ import { LeavePolicyService } from "@/modules/leave/service/leave-policy.service
 import { logger } from "@/lib/logger";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
+import { handleApiError, parseJsonBody } from "@/lib/api-helpers";
 import { z } from "zod";
-import { AppError } from "@/lib/errors";
 
 const createLeaveTypeSchema = z.object({
   code: z.string().min(1).max(50),
@@ -40,13 +40,7 @@ export async function GET() {
         data: types,
       });
     } catch (err: unknown) {
-      logger.error("Failed to list leave types", err);
-      return createApiResponse({
-        success: false,
-        message: (err as Error).message || "Failed to retrieve leave types",
-        status: err instanceof AppError ? err.statusCode : 500,
-        errors: { code: err instanceof AppError ? err.code : "INTERNAL_SERVER_ERROR" },
-      });
+      return handleApiError(err, "Failed to retrieve leave types", "GET /api/leave/types");
     }
   });
 }
@@ -64,8 +58,9 @@ export async function POST(req: NextRequest) {
         return createApiResponse({ success: false, message: "Forbidden", status: 403 });
       }
 
-      const body = await req.json();
-      const parsed = createLeaveTypeSchema.parse(body);
+      const bodyResult = await parseJsonBody(req);
+      if (bodyResult.error) return bodyResult.error;
+      const parsed = createLeaveTypeSchema.parse(bodyResult.data);
 
       const newType = await LeavePolicyService.createType({
         ...parsed,
@@ -77,16 +72,10 @@ export async function POST(req: NextRequest) {
         success: true,
         message: "Leave type created successfully",
         data: newType,
+        status: 201,
       });
     } catch (err: unknown) {
-      logger.error("Failed to create leave type", err);
-      return createApiResponse({
-        success: false,
-        message: (err as Error).message || "Failed to create leave type",
-        status: err instanceof z.ZodError ? 400 : (err instanceof AppError ? err.statusCode : 500),
-        errors: { code: err instanceof AppError ? err.code : "INTERNAL_SERVER_ERROR" },
-      });
+      return handleApiError(err, "Failed to create leave type", "POST /api/leave/types");
     }
   });
 }
-

@@ -1,37 +1,47 @@
 import { NextRequest } from "next/server";
-import { db } from "@/db";
-import { organizations } from "@/db/schema";
 import { z } from "zod";
-import { eq, and } from "drizzle-orm";
 import { getSession, getTenantId } from "@/lib/auth";
 import { PermissionService } from "@/lib/rbac";
 import { AuditService } from "@/modules/audit/service/audit.service";
 import { createApiResponse } from "@/lib/api-response";
+import { parseJsonBody, handleApiError } from "@/lib/api-helpers";
+import { organizationRepository } from "@/modules/platform/organizations/repository/organization.repository";
+import { encryptSecret } from "@/lib/crypto";
 
 const MASKED_SECRET = "••••••••";
 
 const settingsSchema = z.object({
-  name: z.string().min(1).optional(),
-  companyName: z.string().optional().nullable(),
-  logo: z.string().optional().nullable(),
-  primaryColor: z.string().optional(),
-  secondaryColor: z.string().optional(),
-  timezone: z.string().optional(),
+  name: z.string().min(1).max(255).optional(),
+  companyName: z.string().max(255).optional().nullable(),
+  logo: z.string().max(750_000).optional().nullable(),
+  primaryColor: z.string().max(32).optional(),
+  secondaryColor: z.string().max(32).optional(),
+  timezone: z.string().min(1).max(100).optional(),
+  dateFormat: z.string().max(32).optional(),
+  language: z.enum(["en", "ar", "ta", "ml", "kn", "te"]).optional(),
+  countryCode: z.enum(["BH", "SA", "AE", "QA", "KW", "OM", "IN", "US"]).optional(),
+  regionState: z.enum(["TN", "KL", "KA", "AP", "TS"]).optional().nullable(),
+  defaultCurrency: z.string().length(3).optional(),
+  weekendDays: z.array(z.number().int().min(0).max(6)).optional(),
+  ramadanModeEnabled: z.boolean().optional(),
+  isOnboarded: z.boolean().optional(),
   supportEmail: z.string().email().or(z.literal("")).optional().nullable(),
   allowMultiplePunches: z.boolean().optional(),
-  minimumPunchGapMinutes: z.number().int().min(0).optional(),
+  minimumPunchGapMinutes: z.number().int().min(0).max(720).optional(),
   autoCheckout: z.boolean().optional(),
   autoCheckoutTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
-  gracePeriodMinutes: z.number().int().min(0).optional(),
+  gracePeriodMinutes: z.number().int().min(0).max(240).optional(),
   lateAfterTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
-  faceMatchThreshold: z.number().min(0).max(1).optional(),
+  faceMatchThreshold: z.number().min(0.25).max(0.75).optional(),
+  attendanceFaceEnabled: z.boolean().optional(),
+  attendancePinFallbackEnabled: z.boolean().optional(),
   smtpSettings: z
     .object({
-      host: z.string().optional(),
-      port: z.number().optional(),
-      user: z.string().optional(),
-      pass: z.string().optional(),
-      fromEmail: z.string().email().optional(),
+      host: z.string().max(255).optional(),
+      port: z.number().int().min(1).max(65535).optional(),
+      user: z.string().max(255).optional(),
+      pass: z.string().max(512).optional(),
+      fromEmail: z.string().email().or(z.literal("")).optional(),
     })
     .optional()
     .nullable(),
@@ -68,11 +78,7 @@ export async function GET() {
       });
     }
 
-    const [org] = await db
-      .select()
-      .from(organizations)
-      .where(eq(organizations.id, tenantId))
-      .limit(1);
+    const org = await organizationRepository.findById(tenantId);
 
     if (!org) {
       return createApiResponse({
@@ -88,12 +94,7 @@ export async function GET() {
       data: sanitizeOrgSettings(org),
     });
   } catch (error) {
-    console.error("Get settings error:", error);
-    return createApiResponse({
-      success: false,
-      message: "Failed to fetch settings",
-      status: 500,
-    });
+    return handleApiError(error, "Failed to fetch settings", "GET /api/settings");
   }
 }
 
@@ -117,8 +118,9 @@ export async function PUT(req: NextRequest) {
       });
     }
 
-    const data = await req.json();
-    const result = settingsSchema.safeParse(data);
+    const bodyResult = await parseJsonBody(req);
+    if (bodyResult.error) return bodyResult.error;
+    const result = settingsSchema.safeParse(bodyResult.data);
     if (!result.success) {
       return createApiResponse({
         success: false,
@@ -128,11 +130,7 @@ export async function PUT(req: NextRequest) {
       });
     }
 
-    const [originalOrg] = await db
-      .select()
-      .from(organizations)
-      .where(eq(organizations.id, tenantId))
-      .limit(1);
+    const originalOrg = await organizationRepository.findById(tenantId);
 
     if (!originalOrg) {
       return createApiResponse({
@@ -143,38 +141,21 @@ export async function PUT(req: NextRequest) {
     }
 
     const updatePayload = { ...result.data };
-    if (updatePayload.smtpSettings && updatePayload.smtpSettings.pass === MASKED_SECRET) {
+    if (updatePayload.smtpSettings) {
       const existingSmtp = (originalOrg.smtpSettings as Record<string, unknown> | null) ?? {};
+      let nextPass: string | undefined;
+      if (updatePayload.smtpSettings.pass === MASKED_SECRET) {
+        nextPass = typeof existingSmtp.pass === "string" ? existingSmtp.pass : undefined;
+      } else if (updatePayload.smtpSettings.pass && updatePayload.smtpSettings.pass.length > 0) {
+        nextPass = JSON.stringify(encryptSecret(updatePayload.smtpSettings.pass, "smtp"));
+      }
       updatePayload.smtpSettings = {
         ...updatePayload.smtpSettings,
-        pass: typeof existingSmtp.pass === "string" ? existingSmtp.pass : undefined,
+        pass: nextPass,
       };
     }
 
-    const currentVersion = originalOrg.version ?? 1;
-
-    const [updated] = await db
-      .update(organizations)
-      .set({
-        ...updatePayload,
-        updatedAt: new Date(),
-        version: currentVersion + 1,
-      })
-      .where(
-        and(
-          eq(organizations.id, tenantId),
-          eq(organizations.version, currentVersion)
-        )
-      )
-      .returning();
-
-    if (!updated) {
-      return createApiResponse({
-        success: false,
-        message: "Concurrent update detected. Organization settings have been modified. Please reload and try again.",
-        status: 409,
-      });
-    }
+    const updated = await organizationRepository.update(tenantId, updatePayload);
 
     await AuditService.log({
       organizationId: tenantId,
@@ -191,11 +172,6 @@ export async function PUT(req: NextRequest) {
       data: sanitizeOrgSettings(updated),
     });
   } catch (error) {
-    console.error("Save settings error:", error);
-    return createApiResponse({
-      success: false,
-      message: "Failed to save settings",
-      status: 500,
-    });
+    return handleApiError(error, "Failed to save settings", "PUT /api/settings");
   }
 }

@@ -5,7 +5,6 @@ import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { format } from "date-fns";
 import {
-  Check,
   Clock,
   MapPin,
   RefreshCw,
@@ -13,11 +12,7 @@ import {
   X,
   ScanFace,
   Copy,
-  WifiOff,
-  Filter,
   CheckCircle2,
-  ChevronRight,
-  ShieldCheck,
 } from "lucide-react";
 
 export enum AnomalyType {
@@ -54,17 +49,24 @@ interface Anomaly {
 export function OperationsClient() {
   const [anomalies, setAnomalies] = useState<Anomaly[]>([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"ALL" | "MISSING_CHECKOUT" | "OUTSIDE_GEOFENCE" | "FACE" | "OTHER">("ALL");
 
   const fetchAnomalies = async () => {
+    setFetchError(null);
     try {
       const res = await fetch("/api/operations");
-      const json = await res.json();
-      const list = Array.isArray(json.anomalies) ? json.anomalies : Array.isArray(json.data) ? json.data : [];
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(json?.message || json?.error || `Failed to load operations queue (${res.status})`);
+      }
+      const list = Array.isArray(json?.anomalies) ? json.anomalies : Array.isArray(json?.data) ? json.data : [];
       setAnomalies(list);
-    } catch {
-      toast.error("Failed to load operations queue");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to load operations queue";
+      setFetchError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
@@ -104,8 +106,8 @@ export function OperationsClient() {
       });
 
       if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || "Failed to resolve anomaly");
+        const err = await res.json().catch(() => null);
+        throw new Error(err?.message || err?.error || "Failed to resolve anomaly");
       }
 
       toast.success("Anomaly resolved and audit recorded");
@@ -121,7 +123,6 @@ export function OperationsClient() {
   const missingOutCount = pending.filter(a => a.type === AnomalyType.MISSING_CHECKOUT).length;
   const gpsCount = pending.filter(a => a.type === AnomalyType.OUTSIDE_GEOFENCE).length;
   const faceCount = pending.filter(a => a.type === AnomalyType.FACE_LOW_CONFIDENCE || a.type === AnomalyType.FACE_NOT_REGISTERED).length;
-  const otherCount = pending.length - missingOutCount - gpsCount - faceCount;
 
   const filtered = pending.filter((a) => {
     if (activeTab === "ALL") return true;
@@ -243,7 +244,26 @@ export function OperationsClient() {
       {/* Main Work Queue Card */}
       <div className="rounded-3xl border border-zinc-800 bg-[#0c0c0e] overflow-hidden shadow-xl">
         <div className="divide-y divide-zinc-800/70">
-          {filtered.length === 0 ? (
+          {fetchError ? (
+            <div className="py-16 text-center p-6 space-y-3">
+              <div className="size-14 rounded-3xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center text-rose-400 mx-auto">
+                <AlertTriangle className="size-7" />
+              </div>
+              <h3 className="text-base font-bold text-white">Failed to load operations queue</h3>
+              <p className="text-xs text-rose-300 max-w-md mx-auto">{fetchError}</p>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setLoading(true);
+                  void fetchAnomalies();
+                }}
+                className="border-zinc-700 text-zinc-200 hover:bg-zinc-800"
+              >
+                Retry
+              </Button>
+            </div>
+          ) : filtered.length === 0 ? (
             <div className="py-20 text-center p-6">
               <div className="size-16 rounded-3xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 mx-auto mb-4 shadow-lg shadow-emerald-500/10">
                 <CheckCircle2 className="size-8" />
@@ -282,7 +302,6 @@ function AnomalyItem({
   const isMissingOut = anomaly.type === AnomalyType.MISSING_CHECKOUT;
   const isGPS = anomaly.type === AnomalyType.OUTSIDE_GEOFENCE;
   const isFace = anomaly.type === AnomalyType.FACE_LOW_CONFIDENCE || anomaly.type === AnomalyType.FACE_NOT_REGISTERED;
-  const isDuplicate = anomaly.type === AnomalyType.DUPLICATE_PUNCH;
 
   const typeConfig = (() => {
     if (isMissingOut) {

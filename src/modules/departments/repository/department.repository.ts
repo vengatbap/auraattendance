@@ -1,5 +1,5 @@
 import { db } from "@/db";
-import { departments } from "@/db/schema";
+import { departments, employees } from "@/db/schema";
 import { and, eq, isNull } from "drizzle-orm";
 import { DepartmentEntity } from "../types";
 import { ConflictError, NotFoundError } from "@/lib/errors";
@@ -78,7 +78,8 @@ export const departmentRepository = {
         and(
           eq(departments.id, id),
           eq(departments.organizationId, organizationId),
-          eq(departments.version, currentVersion)
+          eq(departments.version, currentVersion),
+          isNull(departments.deletedAt)
         )
       )
       .returning();
@@ -90,10 +91,28 @@ export const departmentRepository = {
   },
 
   async delete(id: string, organizationId: string): Promise<void> {
-    // Soft delete
-    await db
-      .update(departments)
-      .set({ deletedAt: new Date() })
-      .where(and(eq(departments.id, id), eq(departments.organizationId, organizationId)));
+    // Atomically soft-delete department and unassign employees from it
+    await db.transaction(async (tx) => {
+      await tx
+        .update(employees)
+        .set({ departmentId: null, updatedAt: new Date() })
+        .where(
+          and(
+            eq(employees.organizationId, organizationId),
+            eq(employees.departmentId, id)
+          )
+        );
+
+      await tx
+        .update(departments)
+        .set({ deletedAt: new Date(), updatedAt: new Date() })
+        .where(
+          and(
+            eq(departments.id, id),
+            eq(departments.organizationId, organizationId),
+            isNull(departments.deletedAt)
+          )
+        );
+    });
   },
 };

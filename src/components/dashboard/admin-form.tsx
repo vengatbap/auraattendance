@@ -6,7 +6,6 @@ import * as z from "zod";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import {
   Select,
@@ -18,14 +17,21 @@ import {
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 
-const adminSchema = z.object({
+const createAdminSchema = z.object({
   email: z.string().email("Invalid email"),
   name: z.string().min(2, "Name must be at least 2 characters"),
-  password: z.string().min(6, "Password must be at least 6 characters").optional().or(z.literal("")),
+  password: z.string().min(8, "Password must be at least 8 characters"),
   role: z.enum(["admin", "manager", "viewer"]),
 });
 
-type AdminFormData = z.infer<typeof adminSchema>;
+const editAdminSchema = z.object({
+  email: z.string().email("Invalid email"),
+  name: z.string().min(2, "Name must be at least 2 characters"),
+  password: z.string().min(8, "Password must be at least 8 characters").optional().or(z.literal("")),
+  role: z.enum(["admin", "manager", "viewer"]),
+});
+
+type AdminFormData = z.infer<typeof editAdminSchema>;
 
 interface AdminFormProps {
   initialData?: Partial<AdminFormData> & { id?: string };
@@ -35,7 +41,7 @@ interface AdminFormProps {
 export function AdminForm({ initialData, isEdit }: AdminFormProps) {
   const router = useRouter();
   const form = useForm<AdminFormData>({
-    resolver: zodResolver(adminSchema),
+    resolver: zodResolver(isEdit ? editAdminSchema : createAdminSchema),
     defaultValues: {
       email: initialData?.email || "",
       name: initialData?.name || "",
@@ -49,10 +55,19 @@ export function AdminForm({ initialData, isEdit }: AdminFormProps) {
       const url = isEdit ? `/api/admins/${initialData?.id}` : "/api/admins";
       const method = isEdit ? "PUT" : "POST";
 
+      const payload: Record<string, unknown> = {
+        email: values.email,
+        name: values.name,
+        role: values.role,
+      };
+      if (values.password && values.password.trim().length > 0) {
+        payload.password = values.password;
+      }
+
       const res = await fetch(url, {
         method,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(values),
+        body: JSON.stringify(payload),
       });
 
       if (!res.ok) {
@@ -143,7 +158,7 @@ export function AdminForm({ initialData, isEdit }: AdminFormProps) {
               render={({ field }) => (
                 <FormItem>
                   <FormLabel className="text-slate-300">Role</FormLabel>
-                  <Select onValueChange={field.onChange} defaultValue={field.value}>
+                  <Select onValueChange={field.onChange} value={field.value}>
                     <FormControl>
                       <SelectTrigger className="bg-slate-950/50 border-slate-800 text-slate-100">
                         <SelectValue />

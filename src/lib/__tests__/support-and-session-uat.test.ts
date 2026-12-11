@@ -38,8 +38,9 @@ import { db } from "@/db";
 import { organizations, users, auditLogs } from "@/db/schema";
 import { eq, desc } from "drizzle-orm";
 import { SESSION_COOKIE_NAME } from "@/constants";
+import { canRunDbTests } from "@/db/test-guard";
 
-describe("🔐 Step 5 & Step 6: Support Mode, Audit Attribution & Session Lifecycle UAT", () => {
+describe.skipIf(!canRunDbTests)("🔐 Step 5 & Step 6: Support Mode, Audit Attribution & Session Lifecycle UAT", () => {
   let testOrgId: string;
   let testSuperAdminId: string;
 

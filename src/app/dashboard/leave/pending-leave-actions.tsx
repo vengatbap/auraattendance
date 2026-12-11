@@ -28,7 +28,7 @@ export function PendingLeaveActions({ requestId }: { requestId: string }) {
         const error = await res.json();
         toast.error(error.message || "Failed to approve");
       }
-    } catch (e) {
+    } catch {
       toast.error("Failed to approve leave request");
     } finally {
       setIsApproving(false);
@@ -56,7 +56,7 @@ export function PendingLeaveActions({ requestId }: { requestId: string }) {
         const error = await res.json();
         toast.error(error.message || "Failed to reject");
       }
-    } catch (e) {
+    } catch {
       toast.error("Failed to reject leave request");
     } finally {
       setIsRejecting(false);

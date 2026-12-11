@@ -43,8 +43,10 @@ export default function AdminSystemPage() {
   }
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    fetchHealth(false);
+    const timer = setTimeout(() => {
+      void fetchHealth(false);
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   async function handlePing() {
@@ -119,7 +121,11 @@ export default function AdminSystemPage() {
             </CardHeader>
             <CardContent className="py-4">
               <div className="text-zinc-400 text-xs">
-                All platform interfaces are operating nominally. Database queries are passing latency checks.
+                {health.status === "healthy"
+                  ? "All platform interfaces are operating nominally. Database queries are passing latency checks."
+                  : health.status === "degraded"
+                  ? "Platform is experiencing degraded performance. Review database latency and active connections."
+                  : "Critical system outage detected. Database connectivity or core services are unavailable."}
               </div>
             </CardContent>
           </Card>

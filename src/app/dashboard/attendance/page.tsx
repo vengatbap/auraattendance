@@ -1,8 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -12,7 +11,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Download, Loader, PencilLine, Search, Clock, MapPin, ShieldCheck, Filter, Calendar } from "lucide-react";
+import { Download, Loader, PencilLine, Search, MapPin, AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import { AttendanceCorrectionModal } from "./AttendanceCorrectionModal";
 
@@ -48,12 +47,46 @@ interface Site {
 
 type DateFilterType = "today" | "yesterday" | "this_week" | "this_month" | "custom";
 
+function resolveDateBounds(
+  dateFilter: DateFilterType,
+  customStart: string,
+  customEnd: string
+): { startDate: string; endDate: string } {
+  const now = new Date();
+  const fmt = (d: Date) => d.toISOString().split("T")[0];
+  if (dateFilter === "today") {
+    const t = fmt(now);
+    return { startDate: t, endDate: t };
+  }
+  if (dateFilter === "yesterday") {
+    const y = new Date(now);
+    y.setDate(y.getDate() - 1);
+    const s = fmt(y);
+    return { startDate: s, endDate: s };
+  }
+  if (dateFilter === "this_week") {
+    const start = new Date(now);
+    start.setDate(now.getDate() - now.getDay());
+    return { startDate: fmt(start), endDate: fmt(now) };
+  }
+  if (dateFilter === "this_month") {
+    const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    return { startDate: fmt(start), endDate: fmt(now) };
+  }
+  const fallback = fmt(now);
+  return {
+    startDate: customStart || fallback,
+    endDate: customEnd || fallback,
+  };
+}
+
 export default function AttendancePage() {
   const [rows, setRows] = useState<AttendanceRow[]>([]);
   const [sites, setSites] = useState<Site[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
-  
+
   const [dateFilter, setDateFilter] = useState<DateFilterType>("today");
   const [customStartDate, setCustomStartDate] = useState("");
   const [customEndDate, setCustomEndDate] = useState("");
@@ -61,71 +94,66 @@ export default function AttendancePage() {
   const [siteId, setSiteId] = useState("all");
   const [correctionLog, setCorrectionLog] = useState<{ id: string; name: string } | null>(null);
 
-  const fetchData = async () => {
+  const dateBounds = useMemo(
+    () => resolveDateBounds(dateFilter, customStartDate, customEndDate),
+    [dateFilter, customStartDate, customEndDate]
+  );
+
+  const fetchData = useCallback(async () => {
     setLoading(true);
+    setError("");
     try {
       const params = new URLSearchParams();
-      params.set("date_filter", dateFilter);
-      if (dateFilter === "custom") {
-        if (customStartDate) params.set("start_date", customStartDate);
-        if (customEndDate) params.set("end_date", customEndDate);
-      }
+      params.set("startDate", dateBounds.startDate);
+      params.set("endDate", dateBounds.endDate);
       if (siteId && siteId !== "all") {
-        params.set("site_id", siteId);
+        params.set("siteId", siteId);
       }
-      if (searchTerm) {
-        params.set("search", searchTerm);
+      if (searchTerm.trim()) {
+        params.set("search", searchTerm.trim());
       }
 
       const [attendanceRes, sitesRes] = await Promise.all([
         fetch(`/api/attendance?${params.toString()}`),
-        fetch("/api/sites")
+        fetch("/api/sites"),
       ]);
 
-      if (!attendanceRes.ok) throw new Error("Failed to fetch attendance");
-      const attendanceData = await attendanceRes.json();
-      setRows(attendanceData.rows || []);
+      const attendanceJson = await attendanceRes.json();
+      if (!attendanceRes.ok) {
+        throw new Error(attendanceJson.message || "Failed to fetch attendance");
+      }
+      setRows(Array.isArray(attendanceJson.data) ? attendanceJson.data : []);
 
       if (sitesRes.ok) {
-        const sitesData = await sitesRes.json();
-        setSites(sitesData.sites || []);
+        const sitesJson = await sitesRes.json();
+        setSites(Array.isArray(sitesJson.data) ? sitesJson.data : []);
       }
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Failed to load records");
+      const msg = err instanceof Error ? err.message : "Failed to load records";
+      setError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
-  };
+  }, [dateBounds, siteId, searchTerm]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
       void fetchData();
-    }, 0);
+    }, 250);
     return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dateFilter, customStartDate, customEndDate, siteId]);
-
-  // Debounced search trigger
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      fetchData();
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [searchTerm]);
+  }, [fetchData]);
 
   const exportHref = useMemo(() => {
     const params = new URLSearchParams();
-    params.set("type", "attendance");
-    params.set("date_filter", dateFilter);
-    if (dateFilter === "custom") {
-      if (customStartDate) params.set("start_date", customStartDate);
-      if (customEndDate) params.set("end_date", customEndDate);
-    }
+    params.set("domain", "attendance");
+    params.set("startDate", dateBounds.startDate);
+    params.set("endDate", dateBounds.endDate);
     if (siteId && siteId !== "all") {
-      params.set("site_id", siteId);
+      params.set("siteId", siteId);
     }
     return `/api/reports/export?${params.toString()}`;
-  }, [dateFilter, customStartDate, customEndDate, siteId]);
+  }, [dateBounds, siteId]);
 
   return (
     <div className="space-y-6">
@@ -224,6 +252,19 @@ export default function AttendancePage() {
         </div>
 
         {/* Content Area */}
+        {error && (
+          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300 flex items-center justify-between gap-3">
+            <span>{error}</span>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void fetchData()}
+              className="h-7 border-rose-500/40 bg-transparent text-rose-200 hover:bg-rose-500/20 text-xs"
+            >
+              Retry
+            </Button>
+          </div>
+        )}
         {loading ? (
           <div className="flex flex-col items-center justify-center py-16">
             <Loader className="size-8 animate-spin text-blue-500 mb-2" />

@@ -1,11 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
-import { Camera } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -103,7 +101,7 @@ export function EmployeeForm({ initialData, isEdit }: EmployeeFormProps) {
       const cleanedValues = {
         ...values,
         email: values.email || null,
-        departmentId: values.departmentId || null,
+        departmentId: !values.departmentId || values.departmentId === "none" ? null : values.departmentId,
         designation: values.designation || null,
         phone: values.phone || null,
       };
@@ -235,8 +233,8 @@ export function EmployeeForm({ initialData, isEdit }: EmployeeFormProps) {
                   <FormItem>
                     <FormLabel className="text-slate-300">Department</FormLabel>
                     <Select
-                      onValueChange={field.onChange}
-                      value={field.value || ""}
+                      onValueChange={(v) => field.onChange(v === "none" ? null : v)}
+                      value={field.value || "none"}
                     >
                       <FormControl>
                         <SelectTrigger className="bg-slate-950 border-slate-900 text-slate-100">

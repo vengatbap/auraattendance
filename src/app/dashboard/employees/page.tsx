@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Camera, Edit, Plus, Search, UserX, Users } from "lucide-react";
+import { Camera, Edit, Plus, Search, UserCheck, UserX, Users } from "lucide-react";
 import { toast } from "sonner";
 import { SkeletonTable } from "@/components/ui/skeletons";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -37,9 +37,11 @@ export default function EmployeesPage() {
   const [sites, setSites] = useState<Site[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
 
   async function fetchEmployees() {
+    setError(null);
     try {
       const [employeesRes, sitesRes, deptsRes] = await Promise.all([
         fetch("/api/employees"),
@@ -47,7 +49,10 @@ export default function EmployeesPage() {
         fetch("/api/departments"),
       ]);
 
-      if (!employeesRes.ok) throw new Error();
+      if (!employeesRes.ok) {
+        const body = await employeesRes.json().catch(() => null);
+        throw new Error(body?.message || body?.error || "Failed to load employees");
+      }
 
       const empResult = await employeesRes.json();
       const siteResult = sitesRes.ok ? await sitesRes.json() : { success: false, data: [] };
@@ -58,10 +63,12 @@ export default function EmployeesPage() {
         setSites(siteResult.data || []);
         setDepartments(deptResult.data || []);
       } else {
-        throw new Error();
+        throw new Error(empResult.message || "Failed to load employees");
       }
-    } catch {
-      toast.error("Failed to load employees data");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to load employees data";
+      setError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
@@ -100,22 +107,31 @@ export default function EmployeesPage() {
     });
   }, [employees, searchTerm, siteById, deptById]);
 
-  async function disableEmployee(id: string) {
-    if (!confirm("Disable this employee? They will no longer be able to punch attendance.")) return;
+  async function toggleEmployeeStatus(employee: Employee) {
+    const nextActive = !employee.isActive;
+    const promptMsg = nextActive
+      ? `Reactivate ${employee.name}? They will be allowed to punch attendance again.`
+      : `Disable ${employee.name}? Their active face templates and PIN will be revoked and they will no longer be able to punch attendance.`;
+    if (!confirm(promptMsg)) return;
 
     try {
-      const res = await fetch(`/api/employees/${id}`, {
+      const res = await fetch(`/api/employees/${employee.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ isActive: false }),
+        body: JSON.stringify({
+          isActive: nextActive,
+          status: nextActive ? "active" : "inactive",
+        }),
       });
       const result = await res.json();
-      if (!res.ok || !result.success) throw new Error();
+      if (!res.ok || !result.success) {
+        throw new Error(result.message || "Failed to update employee status");
+      }
 
-      toast.success("Employee deactivated successfully");
+      toast.success(nextActive ? "Employee reactivated successfully" : "Employee deactivated successfully");
       void fetchEmployees();
-    } catch {
-      toast.error("Failed to disable employee");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to update employee status");
     }
   }
 
@@ -149,6 +165,20 @@ export default function EmployeesPage() {
               className="pl-10 bg-slate-950 border-slate-900 text-slate-100 placeholder:text-slate-700"
             />
           </div>
+
+          {error && (
+            <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-xs text-red-300 flex items-center justify-between gap-3">
+              <span>{error}</span>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void fetchEmployees()}
+                className="h-7 border-red-500/40 bg-transparent text-red-200 hover:bg-red-500/20 text-xs"
+              >
+                Retry
+              </Button>
+            </div>
+          )}
 
           {loading ? (
             <SkeletonTable rows={5} cols={5} />
@@ -195,27 +225,35 @@ export default function EmployeesPage() {
                         <td className="py-3.5 px-4">
                           <span
                             className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider ${
-                              employee.isActive
+                              employee.isActive && employee.status === "active"
                                 ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+                                : employee.status === "suspended"
+                                ? "bg-amber-500/10 text-amber-400 border border-amber-500/20"
                                 : "bg-red-500/10 text-red-400 border border-red-500/20"
                             }`}
                           >
-                            {employee.isActive ? "Active" : "Inactive"}
+                            {employee.status || (employee.isActive ? "Active" : "Inactive")}
                           </span>
                         </td>
                         <td className="py-3.5 px-4">
-                          <span
-                            className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider ${
+                          <Link
+                            href={`/dashboard/employees/${employee.id}/face`}
+                            className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider hover:opacity-80 transition ${
                               employee.isFaceEnrolled
                                 ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
                                 : "bg-amber-500/10 text-amber-400 border border-amber-500/20"
                             }`}
                           >
                             {employee.isFaceEnrolled ? "Enrolled" : "Not Enrolled"}
-                          </span>
+                          </Link>
                         </td>
                         <td className="py-3.5 px-4 text-right space-x-1">
-                          <Link href={`/dashboard/employees/${employee.id}/edit`}>
+                          <Link href={`/dashboard/employees/${employee.id}/face`} title="Enroll / Manage Face">
+                            <Button variant="ghost" size="sm" className="text-indigo-400 hover:bg-indigo-600/10">
+                              <Camera className="w-4 h-4" />
+                            </Button>
+                          </Link>
+                          <Link href={`/dashboard/employees/${employee.id}/edit`} title="Edit Employee & PIN">
                             <Button variant="ghost" size="sm" className="text-blue-500 hover:bg-blue-600/10">
                               <Edit className="w-4 h-4" />
                             </Button>
@@ -223,11 +261,15 @@ export default function EmployeesPage() {
                           <Button
                             variant="ghost"
                             size="sm"
-                            className="text-red-500 hover:bg-red-600/10"
-                            onClick={() => disableEmployee(employee.id)}
-                            disabled={!employee.isActive}
+                            title={employee.isActive ? "Deactivate Employee" : "Reactivate Employee"}
+                            className={
+                              employee.isActive
+                                ? "text-red-500 hover:bg-red-600/10"
+                                : "text-emerald-400 hover:bg-emerald-600/10"
+                            }
+                            onClick={() => toggleEmployeeStatus(employee)}
                           >
-                            <UserX className="w-4 h-4" />
+                            {employee.isActive ? <UserX className="w-4 h-4" /> : <UserCheck className="w-4 h-4" />}
                           </Button>
                         </td>
                       </tr>

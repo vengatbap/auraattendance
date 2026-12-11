@@ -1,11 +1,13 @@
 import { AuditService } from "@/modules/audit/service/audit.service";
 import { SalaryRepository } from "../repository/salary.repository";
+import { employeeRepository } from "@/modules/employees/repository/employee.repository";
 import { Allowance, Deduction } from "../types";
 import { AppError } from "@/lib/errors";
 
 export class SalaryService {
   /**
-   * Upsert a salary configuration for an employee
+   * Configure a salary profile for a verified tenant-owned employee.
+   * Preserves historical revisions via effective-dated superseding in a DB transaction.
    */
   static async configureSalary(
     organizationId: string,
@@ -24,8 +26,15 @@ export class SalaryService {
       effectiveTo?: string | null;
     }
   ) {
+    // Cross-tenant protection: ensure employee belongs to organizationId
+    const employee = await employeeRepository.findById(employeeId, organizationId);
+    if (!employee) {
+      throw new AppError("Employee not found in this organization", 404, "EMPLOYEE_NOT_FOUND");
+    }
+
     const result = await SalaryRepository.upsertSalary(organizationId, employeeId, {
       ...data,
+      currency: data.currency.toUpperCase(),
       updatedBy: userId,
     });
 
@@ -37,23 +46,29 @@ export class SalaryService {
       entityId: result[0].id,
       details: {
         employeeId,
-        currency: data.currency,
+        currency: data.currency.toUpperCase(),
         basicSalary: data.basicSalary,
+        overtimeRate: data.overtimeRate,
         payFrequency: data.payFrequency,
-      }
+        effectiveFrom: data.effectiveFrom,
+        effectiveTo: data.effectiveTo ?? null,
+        allowanceCount: data.fixedAllowances.length,
+        deductionCount: data.fixedDeductions.length,
+      },
     });
 
     return result[0];
   }
 
-  /**
-   * Get current salary configuration
-   */
   static async getSalary(organizationId: string, employeeId: string) {
     const salary = await SalaryRepository.getByEmployeeId(organizationId, employeeId);
     if (!salary) {
-      throw new AppError("SALARY_NOT_CONFIGURED", 404, "Salary configuration not found for employee");
+      throw new AppError("Salary configuration not found for employee", 404, "SALARY_NOT_CONFIGURED");
     }
     return salary;
+  }
+
+  static async listSalaries(organizationId: string) {
+    return await SalaryRepository.listActiveByOrganization(organizationId);
   }
 }

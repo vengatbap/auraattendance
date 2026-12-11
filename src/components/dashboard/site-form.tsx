@@ -138,10 +138,23 @@ export function SiteForm({ initialData, isEdit }: SiteFormProps) {
                     <FormControl>
                       <Input
                         type="number"
-                        step="0.000001"
+                        step="any"
+                        min={-90}
+                        max={90}
                         placeholder="26.160345"
-                        {...field}
-                        onChange={(e) => field.onChange(parseFloat(e.target.value) || 0)}
+                        value={Number.isNaN(field.value) ? "" : field.value}
+                        onBlur={field.onBlur}
+                        name={field.name}
+                        ref={field.ref}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (raw === "" || raw === "-") {
+                            field.onChange(0);
+                            return;
+                          }
+                          const parsed = Number(raw);
+                          if (Number.isFinite(parsed)) field.onChange(parsed);
+                        }}
                         className="bg-slate-950 border-slate-900 text-slate-100"
                       />
                     </FormControl>
@@ -159,10 +172,23 @@ export function SiteForm({ initialData, isEdit }: SiteFormProps) {
                     <FormControl>
                       <Input
                         type="number"
-                        step="0.000001"
+                        step="any"
+                        min={-180}
+                        max={180}
                         placeholder="50.556275"
-                        {...field}
-                        onChange={(e) => field.onChange(parseFloat(e.target.value) || 0)}
+                        value={Number.isNaN(field.value) ? "" : field.value}
+                        onBlur={field.onBlur}
+                        name={field.name}
+                        ref={field.ref}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (raw === "" || raw === "-") {
+                            field.onChange(0);
+                            return;
+                          }
+                          const parsed = Number(raw);
+                          if (Number.isFinite(parsed)) field.onChange(parsed);
+                        }}
                         className="bg-slate-950 border-slate-900 text-slate-100"
                       />
                     </FormControl>
@@ -205,15 +231,17 @@ export function SiteForm({ initialData, isEdit }: SiteFormProps) {
                     <div className="space-y-2">
                       <input
                         type="range"
-                        min="20"
-                        max="500"
+                        min="10"
+                        max="2000"
                         step="10"
                         value={field.value}
-                        onChange={(e) => field.onChange(parseInt(e.target.value) || 50)}
+                        onChange={(e) => field.onChange(parseInt(e.target.value, 10) || 50)}
                         className="w-full accent-blue-600 bg-slate-900 h-1.5 rounded-lg appearance-none cursor-pointer border border-slate-800"
                       />
                       <Input
                         type="number"
+                        min={10}
+                        max={2000}
                         {...field}
                         onChange={(e) => field.onChange(parseFloat(e.target.value) || 50)}
                         className="bg-slate-950 border-slate-900 text-slate-100 w-24 text-xs mt-1"
@@ -232,7 +260,7 @@ export function SiteForm({ initialData, isEdit }: SiteFormProps) {
                 render={({ field }) => (
                   <FormItem>
                     <FormLabel className="text-slate-300">Allowed Punch Devices</FormLabel>
-                    <Select onValueChange={field.onChange} defaultValue={field.value}>
+                    <Select onValueChange={field.onChange} value={field.value}>
                       <FormControl>
                         <SelectTrigger className="bg-slate-950 border-slate-900 text-slate-100">
                           <SelectValue />
@@ -256,7 +284,7 @@ export function SiteForm({ initialData, isEdit }: SiteFormProps) {
                 render={({ field }) => (
                   <FormItem>
                     <FormLabel className="text-slate-300">Status</FormLabel>
-                    <Select onValueChange={field.onChange} defaultValue={field.value}>
+                    <Select onValueChange={field.onChange} value={field.value}>
                       <FormControl>
                         <SelectTrigger className="bg-slate-950 border-slate-900 text-slate-100">
                           <SelectValue />

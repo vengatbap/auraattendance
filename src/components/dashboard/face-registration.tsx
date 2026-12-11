@@ -20,14 +20,19 @@ import {
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 
-const FACE_MODEL_URL = "https://justadudewhohacks.github.io/face-api.js/models";
+// Self-hosted face-api weights (eliminates external GitHub Pages CDN SPOF)
+const FACE_MODEL_URL = "/models";
+const MIN_FACE_BOX_WIDTH = 110;
+const MIN_LUMA_THRESHOLD = 45;
+const MAX_INTRA_SAMPLE_DISTANCE = 0.55;
+
 const CAPTURE_STEPS = [
-  { title: "Look straight", detail: "Center your face and keep a neutral expression." },
-  { title: "Turn slightly left", detail: "Move slowly and keep both eyes visible." },
-  { title: "Turn slightly right", detail: "Keep your face inside the guide." },
-  { title: "Lift your chin", detail: "A small upward tilt is enough." },
-  { title: "Final neutral pose", detail: "Look straight ahead for the final sample." },
-];
+  { key: "FRONT", title: "Look straight", detail: "Center your face and keep a neutral expression." },
+  { key: "LEFT", title: "Turn slightly left", detail: "Turn gently left while keeping both eyes visible." },
+  { key: "RIGHT", title: "Turn slightly right", detail: "Turn gently right inside the oval guide." },
+  { key: "UP", title: "Lift your chin", detail: "A small upward tilt is enough." },
+  { key: "NEUTRAL", title: "Final neutral pose", detail: "Look straight ahead for the final sample." },
+] as const;
 
 type FaceApi = typeof import("@vladmandic/face-api");
 let faceModelsPromise: Promise<FaceApi> | null = null;
@@ -46,9 +51,31 @@ async function loadFaceModels() {
   return faceModelsPromise;
 }
 
+function euclidean(a: number[], b: number[]): number {
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) {
+    const d = a[i] - b[i];
+    sum += d * d;
+  }
+  return Math.sqrt(sum);
+}
+
+function l2Normalize(vec: number[]): number[] {
+  const norm = Math.sqrt(vec.reduce((acc, v) => acc + v * v, 0));
+  if (norm === 0) return vec;
+  return vec.map((v) => v / norm);
+}
+
 interface FaceSample {
   image: string;
   descriptor: number[];
+}
+
+interface ExistingProfileInfo {
+  id: string;
+  version: number;
+  modelVersion: string;
+  createdAt: string;
 }
 
 interface FaceRegistrationProps {
@@ -72,8 +99,32 @@ export function FaceRegistration({
   const [samples, setSamples] = useState<FaceSample[]>([]);
   const [capturing, setCapturing] = useState(false);
   const [registering, setRegistering] = useState(false);
+  const [revoking, setRevoking] = useState(false);
   const [registered, setRegistered] = useState(false);
+  const [existingProfile, setExistingProfile] = useState<ExistingProfileInfo | null>(null);
   const [error, setError] = useState("");
+
+  const loadExistingStatus = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/faces/register?employeeId=${encodeURIComponent(employeeId)}`);
+      if (!res.ok) return;
+      const json = await res.json();
+      if (json.data?.enrolled && json.data?.profile) {
+        setExistingProfile(json.data.profile);
+      } else {
+        setExistingProfile(null);
+      }
+    } catch {
+      // Non-blocking status check
+    }
+  }, [employeeId]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void loadExistingStatus();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [loadExistingStatus]);
 
   const stopCamera = useCallback(() => {
     streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -106,8 +157,12 @@ export function FaceRegistration({
         await videoRef.current.play();
       }
       setCameraActive(true);
-    } catch {
-      setError("Camera access or face recognition models are unavailable.");
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.name === "NotAllowedError"
+          ? "Camera permission was denied. Please allow camera access in your browser."
+          : "Camera access or local face recognition models failed to initialize.";
+      setError(msg);
     }
   }
 
@@ -120,13 +175,38 @@ export function FaceRegistration({
     setError("");
     try {
       const faceapi = await loadFaceModels();
-      const detection = await faceapi
-        .detectSingleFace(video)
+      // Multi-face detection: reject frames with >1 face to prevent biometric contamination
+      const detections = await faceapi
+        .detectAllFaces(video, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.7 }))
         .withFaceLandmarks()
-        .withFaceDescriptor();
+        .withFaceDescriptors();
 
-      if (!detection) {
+      if (detections.length === 0) {
         throw new Error("No clear face detected. Improve lighting and face the camera.");
+      }
+      if (detections.length > 1) {
+        throw new Error("Multiple faces detected in frame. Ensure only the employee is visible.");
+      }
+
+      const detection = detections[0];
+      const box = detection.detection.box;
+      if (box.width < MIN_FACE_BOX_WIDTH || box.height < MIN_FACE_BOX_WIDTH) {
+        throw new Error("Face is too far from camera. Move closer so your face fills the guide.");
+      }
+
+      // Check landmark quality and pose consistency
+      const landmarks = detection.landmarks;
+      const nose = landmarks.getNose()[3];
+      const leftEye = landmarks.getLeftEye()[0];
+      const rightEye = landmarks.getRightEye()[3];
+      const eyeSpan = Math.max(1, Math.abs(rightEye.x - leftEye.x));
+      const noseOffsetRatio = (nose.x - (leftEye.x + rightEye.x) / 2) / eyeSpan;
+      const stepKey = CAPTURE_STEPS[Math.min(samples.length, CAPTURE_STEPS.length - 1)].key;
+
+      if (stepKey === "FRONT" || stepKey === "NEUTRAL") {
+        if (Math.abs(noseOffsetRatio) > 0.35) {
+          throw new Error("Please look straight ahead for this capture step.");
+        }
       }
 
       canvas.width = video.videoWidth;
@@ -135,7 +215,6 @@ export function FaceRegistration({
       if (!context) throw new Error("Unable to capture this frame.");
       context.drawImage(video, 0, 0, canvas.width, canvas.height);
 
-      // Ambient light check
       const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
       const pixels = imageData.data;
       let lumaSum = 0;
@@ -143,15 +222,29 @@ export function FaceRegistration({
         lumaSum += 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
       }
       const avgLuma = lumaSum / (canvas.width * canvas.height);
-      if (avgLuma < 45) {
-        throw new Error(`Lighting is too dark (${Math.round(avgLuma)}/255). Please move to a brighter environment.`);
+      if (avgLuma < MIN_LUMA_THRESHOLD) {
+        throw new Error(
+          `Lighting is too dark (${Math.round(avgLuma)}/255). Please move to a brighter environment.`
+        );
+      }
+
+      const newDescriptor = Array.from(detection.descriptor);
+
+      // Intra-sample identity consistency check: prevent averaging two different people
+      if (samples.length > 0) {
+        const distFromFirst = euclidean(samples[0].descriptor, newDescriptor);
+        if (distFromFirst > MAX_INTRA_SAMPLE_DISTANCE) {
+          throw new Error(
+            "Captured sample does not match the initial face. Ensure the same employee stays in frame."
+          );
+        }
       }
 
       setSamples((current) => [
         ...current,
         {
-          image: canvas.toDataURL("image/jpeg", 0.88),
-          descriptor: Array.from(detection.descriptor),
+          image: canvas.toDataURL("image/jpeg", 0.85),
+          descriptor: newDescriptor,
         },
       ]);
     } catch (caught) {
@@ -175,11 +268,12 @@ export function FaceRegistration({
     setRegistering(true);
     setError("");
     try {
-      const descriptor = samples[0].descriptor.map(
+      const averaged = samples[0].descriptor.map(
         (_, index) =>
-          samples.reduce((sum, sample) => sum + sample.descriptor[index], 0) /
-          samples.length
+          samples.reduce((sum, sample) => sum + sample.descriptor[index], 0) / samples.length
       );
+      // L2 re-normalize averaged centroid descriptor for consistent Euclidean matching
+      const descriptor = l2Normalize(averaged);
 
       const response = await fetch("/api/faces/register", {
         method: "POST",
@@ -187,15 +281,17 @@ export function FaceRegistration({
         body: JSON.stringify({
           employeeId,
           descriptor,
-          images: samples.map((sample) => sample.image),
         }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Failed to register face.");
+      if (!response.ok) {
+        throw new Error(data.message || data.error || "Failed to register face.");
+      }
 
       setRegistered(true);
       stopCamera();
-      toast.success("Face profile registered");
+      await loadExistingStatus();
+      toast.success("Biometric face profile enrolled and encrypted");
       onSuccess?.();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Failed to register face.");
@@ -204,11 +300,30 @@ export function FaceRegistration({
     }
   }
 
+  async function revokeFaceProfile() {
+    setRevoking(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/faces/register?employeeId=${encodeURIComponent(employeeId)}`, {
+        method: "DELETE",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.message || "Failed to revoke face profile.");
+      }
+      setExistingProfile(null);
+      toast.success("Biometric face profile revoked");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Failed to revoke face profile.");
+    } finally {
+      setRevoking(false);
+    }
+  }
+
   function resetCapture() {
     stopCamera();
     setSamples([]);
     setRegistered(false);
-    setModelsReady(false);
     setError("");
   }
 
@@ -227,7 +342,7 @@ export function FaceRegistration({
             </div>
           </div>
           <span className="rounded-full border border-emerald-400/20 bg-emerald-400/10 px-3 py-1 text-xs font-semibold text-emerald-300">
-            Enrollment complete
+            Enrollment complete · AES-256-GCM Encrypted
           </span>
           <h2 className="mt-4 text-3xl font-bold tracking-tight text-white">Face profile registered</h2>
           <p className="mt-3 max-w-md text-sm leading-6 text-emerald-100/70">
@@ -240,7 +355,7 @@ export function FaceRegistration({
               className="h-11 flex-1 border-emerald-400/20 bg-transparent text-emerald-100 hover:bg-emerald-400/10"
             >
               <RefreshCw className="size-4" />
-              Capture again
+              Re-enroll
             </Button>
             <Button
               onClick={() => window.location.assign("/dashboard/employees")}
@@ -280,7 +395,7 @@ export function FaceRegistration({
               </div>
               <p className="text-lg font-bold text-white">Start face capture</p>
               <p className="mt-2 max-w-xs text-sm leading-6 text-slate-400">
-                We&apos;ll guide you through five quick angles for reliable recognition.
+                Self-hosted biometric models verify single-face pose quality across five angles.
               </p>
             </div>
           )}
@@ -347,9 +462,9 @@ export function FaceRegistration({
                   <ScanFace className="size-4" />
                 )}
                 {registering
-                  ? "Creating profile…"
+                  ? "Encrypting & saving…"
                   : capturing
-                    ? "Checking face…"
+                    ? "Verifying face…"
                     : complete
                       ? "Register face profile"
                       : `Capture ${samples.length + 1} of ${CAPTURE_STEPS.length}`}
@@ -370,10 +485,36 @@ export function FaceRegistration({
           </div>
         </div>
 
-        <div className="mt-7">
+        {existingProfile && (
+          <div className="mt-5 rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-emerald-300">
+                Active profile v{existingProfile.version}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={revoking}
+                onClick={revokeFaceProfile}
+                className="h-7 px-2 text-red-400 hover:bg-red-500/15 hover:text-red-300"
+              >
+                <Trash2 className="size-3.5 mr-1" />
+                {revoking ? "Revoking..." : "Revoke"}
+              </Button>
+            </div>
+            <p className="mt-1 text-[11px] text-slate-400">
+              Model: {existingProfile.modelVersion}
+            </p>
+          </div>
+        )}
+
+        <div className="mt-6">
           <div className="flex items-center justify-between text-xs">
             <span className="font-semibold text-slate-300">Capture progress</span>
-            <span className="font-bold text-blue-400">{samples.length}/{CAPTURE_STEPS.length}</span>
+            <span className="font-bold text-blue-400">
+              {samples.length}/{CAPTURE_STEPS.length}
+            </span>
           </div>
           <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-800">
             <div
@@ -387,11 +528,18 @@ export function FaceRegistration({
           {CAPTURE_STEPS.map((step, index) => {
             const sample = samples[index];
             return (
-              <div key={step.title} className="group relative aspect-square overflow-hidden rounded-xl bg-slate-800">
+              <div
+                key={step.title}
+                className="group relative aspect-square overflow-hidden rounded-xl bg-slate-800"
+              >
                 {sample ? (
                   <>
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={sample.image} alt={`Face sample ${index + 1}`} className="h-full w-full object-cover" />
+                    <img
+                      src={sample.image}
+                      alt={`Face sample ${index + 1}`}
+                      className="h-full w-full object-cover"
+                    />
                     <button
                       type="button"
                       onClick={() => removeSample(index)}
@@ -413,7 +561,7 @@ export function FaceRegistration({
 
         <div className="mt-7 space-y-3">
           <Tip icon={Sparkles} title="Even lighting" copy="Avoid strong backlight or deep shadows." />
-          <Tip icon={Images} title="One person only" copy="Keep other faces outside the camera frame." />
+          <Tip icon={Images} title="One person only" copy="Multiple faces are automatically rejected." />
           <Tip icon={CheckCircle2} title="Natural appearance" copy="Remove masks and tinted glasses." />
         </div>
 
@@ -421,7 +569,7 @@ export function FaceRegistration({
           <div className="flex items-start gap-3 rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
             <ShieldCheck className="mt-0.5 size-4 shrink-0 text-emerald-400" />
             <p className="text-[11px] leading-5 text-slate-400">
-              Samples are converted into a biometric descriptor used only for attendance verification.
+              Descriptors are L2-normalized and encrypted with AES-256-GCM at rest. Raw photos are not persisted.
             </p>
           </div>
         </div>

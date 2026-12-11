@@ -1,5 +1,5 @@
 import { db } from "@/db";
-import { employees, faceProfiles } from "@/db/schema";
+import { employees, faceProfiles, attendanceCredentials } from "@/db/schema";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import type { EmployeeEntity } from "../types";
 import type { CreateEmployeeInput, UpdateEmployeeInput } from "../validator/employee.validator";
@@ -7,6 +7,9 @@ import { ConflictError, NotFoundError } from "@/lib/errors";
 
 export class EmployeeRepository {
   async create(organizationId: string, input: CreateEmployeeInput): Promise<EmployeeEntity> {
+    const resolvedStatus = input.status ?? (input.isActive === false ? "inactive" : "active");
+    const resolvedIsActive = resolvedStatus === "active";
+
     const [inserted] = await db
       .insert(employees)
       .values({
@@ -19,22 +22,37 @@ export class EmployeeRepository {
         designation: input.designation || null,
         phone: input.phone || null,
         email: input.email || null,
-        status: input.status,
-        isActive: input.isActive ?? true,
+        status: resolvedStatus,
+        isActive: resolvedIsActive,
         enrollmentPhoto: input.enrollmentPhoto || null,
       })
       .returning();
     return inserted as unknown as EmployeeEntity;
   }
 
-  async findById(id: string, organizationId: string): Promise<EmployeeEntity & { isFaceEnrolled?: boolean } | null> {
+  async findById(
+    id: string,
+    organizationId: string
+  ): Promise<(EmployeeEntity & { isFaceEnrolled?: boolean; hasPin?: boolean }) | null> {
     const records = await db
       .select({
         employee: employees,
-        hasFaceProfile: sql<boolean>`CASE WHEN ${faceProfiles.id} IS NOT NULL THEN true ELSE false END`,
+        hasFaceProfile: sql<boolean>`EXISTS (
+          SELECT 1 FROM ${faceProfiles}
+          WHERE ${faceProfiles.employeeId} = ${employees.id}
+            AND ${faceProfiles.organizationId} = ${organizationId}
+            AND ${faceProfiles.isActive} = true
+            AND ${faceProfiles.deletedAt} IS NULL
+        )`,
+        hasPin: sql<boolean>`EXISTS (
+          SELECT 1 FROM ${attendanceCredentials}
+          WHERE ${attendanceCredentials.employeeId} = ${employees.id}
+            AND ${attendanceCredentials.organizationId} = ${organizationId}
+            AND ${attendanceCredentials.pinHash} IS NOT NULL
+            AND ${attendanceCredentials.enabled} = true
+        )`,
       })
       .from(employees)
-      .leftJoin(faceProfiles, eq(faceProfiles.employeeId, employees.id))
       .where(
         and(
           eq(employees.id, id),
@@ -43,34 +61,65 @@ export class EmployeeRepository {
         )
       )
       .limit(1);
-    
+
     if (!records.length) return null;
-    
+
     return {
       ...(records[0].employee as unknown as EmployeeEntity),
-      isFaceEnrolled: records[0].hasFaceProfile,
+      isFaceEnrolled: Boolean(records[0].hasFaceProfile),
+      hasPin: Boolean(records[0].hasPin),
     };
   }
 
-  async list(organizationId: string): Promise<(EmployeeEntity & { isFaceEnrolled?: boolean })[]> {
+  async list(
+    organizationId: string
+  ): Promise<(EmployeeEntity & { isFaceEnrolled?: boolean; hasPin?: boolean })[]> {
     const records = await db
       .select({
         employee: employees,
-        hasFaceProfile: sql<boolean>`CASE WHEN ${faceProfiles.id} IS NOT NULL THEN true ELSE false END`,
+        hasFaceProfile: sql<boolean>`EXISTS (
+          SELECT 1 FROM ${faceProfiles}
+          WHERE ${faceProfiles.employeeId} = ${employees.id}
+            AND ${faceProfiles.organizationId} = ${organizationId}
+            AND ${faceProfiles.isActive} = true
+            AND ${faceProfiles.deletedAt} IS NULL
+        )`,
+        hasPin: sql<boolean>`EXISTS (
+          SELECT 1 FROM ${attendanceCredentials}
+          WHERE ${attendanceCredentials.employeeId} = ${employees.id}
+            AND ${attendanceCredentials.organizationId} = ${organizationId}
+            AND ${attendanceCredentials.pinHash} IS NOT NULL
+            AND ${attendanceCredentials.enabled} = true
+        )`,
       })
       .from(employees)
-      .leftJoin(faceProfiles, eq(faceProfiles.employeeId, employees.id))
       .where(
         and(
           eq(employees.organizationId, organizationId),
           isNull(employees.deletedAt)
         )
       );
-      
-    return records.map(r => ({
+
+    return records.map((r) => ({
       ...(r.employee as unknown as EmployeeEntity),
-      isFaceEnrolled: r.hasFaceProfile,
+      isFaceEnrolled: Boolean(r.hasFaceProfile),
+      hasPin: Boolean(r.hasPin),
     }));
+  }
+
+  async listActive(organizationId: string): Promise<EmployeeEntity[]> {
+    const records = await db
+      .select()
+      .from(employees)
+      .where(
+        and(
+          eq(employees.organizationId, organizationId),
+          eq(employees.status, "active"),
+          eq(employees.isActive, true),
+          isNull(employees.deletedAt)
+        )
+      );
+    return records as unknown as EmployeeEntity[];
   }
 
   async findDuplicate(
@@ -106,10 +155,20 @@ export class EmployeeRepository {
     if (!current) throw new NotFoundError("Employee not found");
     const currentVersion = current.version ?? 1;
 
+    // Keep status and isActive strictly synchronized so disabling blocks punching & payroll
+    const normalizedUpdates: Record<string, unknown> = { ...input };
+    if (input.status !== undefined && input.isActive === undefined) {
+      normalizedUpdates.isActive = input.status === "active";
+    } else if (input.isActive !== undefined && input.status === undefined) {
+      normalizedUpdates.status = input.isActive ? "active" : "inactive";
+    } else if (input.status !== undefined && input.isActive !== undefined) {
+      normalizedUpdates.isActive = input.status === "active" && input.isActive;
+    }
+
     const [updated] = await db
       .update(employees)
       .set({
-        ...input,
+        ...normalizedUpdates,
         version: currentVersion + 1,
         updatedAt: new Date(),
       })
@@ -129,18 +188,54 @@ export class EmployeeRepository {
     return updated as unknown as EmployeeEntity;
   }
 
+  /**
+   * Soft-deletes employee and immediately revokes biometric templates & PIN credentials
+   * inside a single ACID transaction so offboarded staff exit the live matching pool.
+   */
   async delete(id: string, organizationId: string): Promise<void> {
-    await db
-      .update(employees)
-      .set({
-        deletedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(employees.id, id),
-          eq(employees.organizationId, organizationId)
-        )
-      );
+    const now = new Date();
+    await db.transaction(async (tx) => {
+      await tx
+        .update(employees)
+        .set({
+          deletedAt: now,
+          status: "inactive",
+          isActive: false,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(employees.id, id),
+            eq(employees.organizationId, organizationId)
+          )
+        );
+
+      await tx
+        .update(faceProfiles)
+        .set({
+          isActive: false,
+          deletedAt: now,
+        })
+        .where(
+          and(
+            eq(faceProfiles.employeeId, id),
+            eq(faceProfiles.organizationId, organizationId)
+          )
+        );
+
+      await tx
+        .update(attendanceCredentials)
+        .set({
+          enabled: false,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(attendanceCredentials.employeeId, id),
+            eq(attendanceCredentials.organizationId, organizationId)
+          )
+        );
+    });
   }
 
   async count(organizationId: string): Promise<number> {

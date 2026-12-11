@@ -1,4 +1,5 @@
 import { describe, it } from "vitest";
+import { canRunDbTests } from "@/db/test-guard";
 import { db } from "@/db";
 import { organizations, employees, faceProfiles, sites, attendanceLogs, attendanceEvents } from "@/db/schema";
 import { eq, and } from "drizzle-orm";
@@ -6,7 +7,7 @@ import { AttendanceEngine } from "../engine/attendance-engine";
 import { OfflineSyncService } from "../services/offline-sync.service";
 import { AttendanceFlag, PunchInput, TrustedAttendanceContext } from "../types";
 
-describe("Attendance Engine Automated Suite", () => {
+describe.skipIf(!canRunDbTests)("Attendance Engine Automated Suite", () => {
   it("runs all attendance engine assertions", async () => {
     await runTests();
   }, 120000);

@@ -4,9 +4,10 @@ import { departmentService } from "@/modules/departments/service/department.serv
 import { logger } from "@/lib/logger";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
+import { isValidUuid, invalidUuidResponse, parseJsonBody, handleApiError } from "@/lib/api-helpers";
 
 export async function GET(
-  req: NextRequest,
+  _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
@@ -30,6 +31,8 @@ export async function GET(
         });
       }
 
+      if (!isValidUuid(id)) return invalidUuidResponse("department id");
+
       const dept = await departmentService.getById(id, tenantId);
 
       return createApiResponse({
@@ -38,13 +41,7 @@ export async function GET(
         data: dept,
       });
     } catch (err: unknown) {
-      const error = err as Error;
-      logger.error(`Failed to get department ${id}`, error);
-      return createApiResponse({
-        success: false,
-        message: error.message || "Failed to retrieve department",
-        status: 404,
-      });
+      return handleApiError(err, "Failed to retrieve department", `GET /api/departments/${id}`);
     }
   });
 }
@@ -74,8 +71,11 @@ export async function PUT(
         });
       }
 
-      const body = await req.json();
-      const updated = await departmentService.update(id, tenantId, body, session.userId);
+      if (!isValidUuid(id)) return invalidUuidResponse("department id");
+
+      const bodyResult = await parseJsonBody(req);
+      if (bodyResult.error) return bodyResult.error;
+      const updated = await departmentService.update(id, tenantId, bodyResult.data, session.userId);
 
       return createApiResponse({
         success: true,
@@ -83,19 +83,13 @@ export async function PUT(
         data: updated,
       });
     } catch (err: unknown) {
-      const error = err as Error;
-      logger.error(`Failed to update department ${id}`, error);
-      return createApiResponse({
-        success: false,
-        message: error.message || "Failed to update department",
-        status: 400,
-      });
+      return handleApiError(err, "Failed to update department", `PUT /api/departments/${id}`);
     }
   });
 }
 
 export async function DELETE(
-  req: NextRequest,
+  _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
@@ -119,6 +113,8 @@ export async function DELETE(
         });
       }
 
+      if (!isValidUuid(id)) return invalidUuidResponse("department id");
+
       await departmentService.delete(id, tenantId, session.userId);
 
       return createApiResponse({
@@ -126,13 +122,7 @@ export async function DELETE(
         message: "Department deleted successfully",
       });
     } catch (err: unknown) {
-      const error = err as Error;
-      logger.error(`Failed to delete department ${id}`, error);
-      return createApiResponse({
-        success: false,
-        message: error.message || "Failed to delete department",
-        status: 400,
-      });
+      return handleApiError(err, "Failed to delete department", `DELETE /api/departments/${id}`);
     }
   });
 }

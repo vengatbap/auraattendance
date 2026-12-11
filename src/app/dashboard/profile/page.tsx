@@ -13,21 +13,30 @@ interface UserProfile {
   name: string;
   email: string;
   role: string;
-  createdAt: string;
+  createdAt?: string | null;
 }
+
+const ROLE_LABELS: Record<string, string> = {
+  super_admin: "Super Administrator",
+  admin: "Administrator",
+  manager: "Manager",
+  viewer: "Viewer",
+};
 
 export default function ProfilePage() {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [name, setName] = useState("");
 
   async function fetchProfile() {
     try {
       const res = await fetch("/api/auth/me");
       if (!res.ok) throw new Error("Failed to fetch profile");
-      const data = await res.json();
-      setProfile(data.user ?? data);
-      setName((data.user ?? data).name);
+      const json = await res.json();
+      const user = (json?.data?.user ?? json?.user ?? json) as UserProfile;
+      setProfile(user);
+      setName(user.name ?? "");
     } catch {
       toast.error("Failed to load profile");
     } finally {
@@ -37,16 +46,41 @@ export default function ProfilePage() {
 
   useEffect(() => {
     const t = setTimeout(() => {
-      fetchProfile();
+      void fetchProfile();
     }, 0);
     return () => clearTimeout(t);
   }, []);
 
   async function handleSave() {
+    const trimmed = name.trim();
+    if (trimmed.length < 2) {
+      toast.error("Name must be at least 2 characters");
+      return;
+    }
+
+    setSaving(true);
     try {
+      const res = await fetch("/api/auth/me", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: trimmed }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.message || json.error || "Failed to save profile");
+      }
+      const updated = (json?.data?.user ?? null) as UserProfile | null;
+      if (updated) {
+        setProfile(updated);
+        setName(updated.name);
+      } else if (profile) {
+        setProfile({ ...profile, name: trimmed });
+      }
       toast.success("Profile updated successfully");
-    } catch {
-      toast.error("Failed to save profile");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save profile");
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -95,16 +129,16 @@ export default function ProfilePage() {
             <div>
               <Label className="text-slate-300">Role</Label>
               <Input
-                value={profile.role === "super_admin" ? "Super Administrator" : "Administrator"}
+                value={ROLE_LABELS[profile.role] ?? profile.role}
                 disabled
                 className="bg-slate-950/50 border-slate-800 text-slate-100 mt-2"
               />
             </div>
 
             <div className="flex gap-3">
-              <Button onClick={handleSave} className="bg-blue-600 hover:bg-blue-700">
+              <Button onClick={handleSave} disabled={saving} className="bg-blue-600 hover:bg-blue-700">
                 <Save className="w-4 h-4 mr-2" />
-                Save Changes
+                {saving ? "Saving..." : "Save Changes"}
               </Button>
             </div>
           </CardContent>
@@ -119,7 +153,7 @@ export default function ProfilePage() {
             <div>
               <div className="text-slate-500">Member Since</div>
               <div className="text-slate-100 font-semibold">
-                {new Date(profile.createdAt).toLocaleDateString()}
+                {profile.createdAt ? new Date(profile.createdAt).toLocaleDateString() : "—"}
               </div>
             </div>
             <div>
@@ -131,6 +165,7 @@ export default function ProfilePage() {
               type="button"
               variant="outline"
               onClick={async () => {
+                navigator.serviceWorker?.controller?.postMessage({ type: "CLEAR_CACHES" });
                 await fetch("/api/auth/logout", { method: "POST" });
                 window.location.href = "/login";
               }}

@@ -4,7 +4,9 @@ import { LeaveService } from "@/modules/leave/service/leave.service";
 import { logger } from "@/lib/logger";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
-import { AppError } from "@/lib/errors";
+import { handleApiError, invalidUuidResponse, isValidUuid } from "@/lib/api-helpers";
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export async function GET(req: NextRequest) {
   return logger.track("GET /api/leave/payroll-summary", async () => {
@@ -15,8 +17,7 @@ export async function GET(req: NextRequest) {
         return createApiResponse({ success: false, message: "Unauthorized", status: 401 });
       }
 
-      // We might need a special permission for payroll, but for now we use leave.read
-      if (PermissionService.cannot(session, "leave.read")) {
+      if (PermissionService.cannot(session, "payroll.read")) {
         return createApiResponse({ success: false, message: "Forbidden", status: 403 });
       }
 
@@ -26,11 +27,27 @@ export async function GET(req: NextRequest) {
       const endStr = searchParams.get("endDate");
 
       if (!employeeId || !startStr || !endStr) {
-        return createApiResponse({ success: false, message: "employeeId, startDate, and endDate are required", status: 400 });
+        return createApiResponse({
+          success: false,
+          message: "employeeId, startDate, and endDate are required",
+          status: 400,
+        });
       }
 
-      const periodStart = new Date(startStr);
-      const periodEnd = new Date(endStr);
+      if (!isValidUuid(employeeId)) {
+        return invalidUuidResponse("employeeId");
+      }
+
+      if (!ISO_DATE_RE.test(startStr) || !ISO_DATE_RE.test(endStr) || startStr > endStr) {
+        return createApiResponse({
+          success: false,
+          message: "Invalid startDate or endDate (expected YYYY-MM-DD with startDate <= endDate)",
+          status: 400,
+        });
+      }
+
+      const periodStart = new Date(`${startStr}T00:00:00Z`);
+      const periodEnd = new Date(`${endStr}T00:00:00Z`);
 
       const summary = await LeaveService.getPayrollSummary(
         tenantId,
@@ -45,14 +62,11 @@ export async function GET(req: NextRequest) {
         data: summary,
       });
     } catch (err: unknown) {
-      logger.error("Failed to get leave payroll summary", err);
-      return createApiResponse({
-        success: false,
-        message: (err as Error).message || "Failed to retrieve leave payroll summary",
-        status: err instanceof AppError ? err.statusCode : 500,
-        errors: { code: err instanceof AppError ? err.code : "INTERNAL_SERVER_ERROR" },
-      });
+      return handleApiError(
+        err,
+        "Failed to retrieve leave payroll summary",
+        "GET /api/leave/payroll-summary"
+      );
     }
   });
 }
-

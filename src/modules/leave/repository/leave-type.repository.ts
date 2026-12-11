@@ -1,6 +1,6 @@
 import { db } from "@/db";
 import { leaveTypes } from "@/db/schema";
-import { eq, and } from "drizzle-orm";
+import { eq, and, isNull } from "drizzle-orm";
 import { LeaveType, NewLeaveType } from "../types";
 
 export class LeaveTypeRepository {
@@ -9,11 +9,21 @@ export class LeaveTypeRepository {
     return result;
   }
 
-  static async update(id: string, organizationId: string, data: Partial<NewLeaveType>): Promise<LeaveType | null> {
+  static async update(
+    id: string,
+    organizationId: string,
+    data: Partial<NewLeaveType>
+  ): Promise<LeaveType | null> {
     const [result] = await db
       .update(leaveTypes)
       .set({ ...data, updatedAt: new Date() })
-      .where(and(eq(leaveTypes.id, id), eq(leaveTypes.organizationId, organizationId)))
+      .where(
+        and(
+          eq(leaveTypes.id, id),
+          eq(leaveTypes.organizationId, organizationId),
+          isNull(leaveTypes.deletedAt)
+        )
+      )
       .returning();
     return result || null;
   }
@@ -22,7 +32,13 @@ export class LeaveTypeRepository {
     const [result] = await db
       .select()
       .from(leaveTypes)
-      .where(and(eq(leaveTypes.id, id), eq(leaveTypes.organizationId, organizationId)))
+      .where(
+        and(
+          eq(leaveTypes.id, id),
+          eq(leaveTypes.organizationId, organizationId),
+          isNull(leaveTypes.deletedAt)
+        )
+      )
       .limit(1);
     return result || null;
   }
@@ -31,7 +47,13 @@ export class LeaveTypeRepository {
     const [result] = await db
       .select()
       .from(leaveTypes)
-      .where(and(eq(leaveTypes.code, code), eq(leaveTypes.organizationId, organizationId)))
+      .where(
+        and(
+          eq(leaveTypes.code, code),
+          eq(leaveTypes.organizationId, organizationId),
+          isNull(leaveTypes.deletedAt)
+        )
+      )
       .limit(1);
     return result || null;
   }
@@ -40,6 +62,11 @@ export class LeaveTypeRepository {
     return db
       .select()
       .from(leaveTypes)
-      .where(eq(leaveTypes.organizationId, organizationId));
+      .where(
+        and(
+          eq(leaveTypes.organizationId, organizationId),
+          isNull(leaveTypes.deletedAt)
+        )
+      );
   }
 }

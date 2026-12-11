@@ -1,22 +1,12 @@
-import { NextRequest, NextResponse } from "next/server";
-import { timingSafeEqual } from "crypto";
-import { db } from "@/db";
-import { organizations, employees, faceProfiles, sites } from "@/db/schema";
-import { and, eq, isNull } from "drizzle-orm";
+import { NextRequest } from "next/server";
 import { logger } from "@/lib/logger";
 import { getSession, getTenantId, signKioskToken } from "@/lib/auth";
+import { PermissionService } from "@/lib/rbac";
 import { isAllowed } from "@/lib/rate-limit";
-
-function hasValidProvisioningKey(req: NextRequest): boolean {
-  const configuredKey = process.env.KIOSK_PROVISIONING_KEY;
-  if (!configuredKey) return false;
-  const providedKey = req.headers.get("x-kiosk-key");
-  if (!providedKey) return false;
-  const a = Buffer.from(configuredKey);
-  const b = Buffer.from(providedKey);
-  if (a.length !== b.length) return false;
-  return timingSafeEqual(a, b);
-}
+import { hashToken } from "@/lib/crypto";
+import { createApiResponse } from "@/lib/api-response";
+import { handleApiError } from "@/lib/api-helpers";
+import { kioskRepository } from "@/modules/attendance-engine/repository/kiosk.repository";
 
 export async function GET(req: NextRequest) {
   return logger.track("GET /api/attendance/kiosk-sync", async () => {
@@ -27,156 +17,103 @@ export async function GET(req: NextRequest) {
         "127.0.0.1";
 
       if (!isAllowed(`kiosk_sync:${ipAddress}`, 20, 60 * 1000)) {
-        return NextResponse.json(
-          {
-            success: false,
-            message: "Too many kiosk sync requests. Please try again later.",
-            data: null,
-          },
-          { status: 429 }
+        return createApiResponse({
+          success: false,
+          message: "Too many kiosk sync requests. Please try again later.",
+          status: 429,
+        });
+      }
+
+      let orgId: string | null = null;
+      let kioskId = "kiosk_session";
+      let allowedSiteId: string | undefined = undefined;
+
+      // 1. Prefer per-tenant revocable kiosk device key (x-kiosk-key)
+      const providedDeviceKey = req.headers.get("x-kiosk-key");
+      if (providedDeviceKey) {
+        const device = await kioskRepository.findActiveDeviceByTokenHash(
+          hashToken(providedDeviceKey)
         );
-      }
-
-      // Require either an authenticated tenant session or a valid device provisioning key
-      const session = await getSession();
-      const sessionTenantId = getTenantId(session);
-      const provisioned = hasValidProvisioningKey(req);
-
-      if (!sessionTenantId && !provisioned) {
-        return NextResponse.json(
-          {
+        if (!device) {
+          return createApiResponse({
             success: false,
-            message: "Unauthorized: kiosk sync requires an authenticated tenant session or valid provisioning key",
-            data: null,
-          },
-          { status: 401 }
-        );
-      }
-
-      const { searchParams } = new URL(req.url);
-      let orgId = searchParams.get("organizationId") || sessionTenantId;
-      const orgSlug = searchParams.get("org");
-
-      if (!orgId && orgSlug) {
-        const [org] = await db
-          .select({ id: organizations.id })
-          .from(organizations)
-          .where(eq(organizations.slug, orgSlug))
-          .limit(1);
-        if (org) orgId = org.id;
-      }
-
-      if (!orgId) {
-        return NextResponse.json(
-          {
+            message: "Unauthorized: invalid or revoked kiosk device key",
+            status: 401,
+          });
+        }
+        orgId = device.organizationId;
+        kioskId = device.id;
+        allowedSiteId = device.siteId ?? undefined;
+        await kioskRepository.touchDeviceSync(device.id, device.organizationId);
+      } else {
+        // 2. Otherwise require an authenticated tenant session with attendance.create permission (blocks viewer scraping)
+        const session = await getSession();
+        const sessionTenantId = getTenantId(session);
+        if (!session || !sessionTenantId) {
+          return createApiResponse({
             success: false,
-            message: "Organization parameter is required",
-            data: null,
-          },
-          { status: 400 }
-        );
-      }
-
-      // Prevent cross-tenant biometric scraping by authenticated tenant users
-      if (sessionTenantId && !provisioned && sessionTenantId !== orgId) {
-        return NextResponse.json(
-          {
+            message:
+              "Unauthorized: kiosk sync requires an authorized tenant session or provisioned kiosk device key",
+            status: 401,
+          });
+        }
+        if (PermissionService.cannot(session, "attendance.create")) {
+          return createApiResponse({
             success: false,
-            message: "Forbidden: cannot sync kiosk data for another organization",
-            data: null,
-          },
-          { status: 403 }
-        );
+            message: "Forbidden: insufficient permissions to initialize kiosk sync",
+            status: 403,
+          });
+        }
+        orgId = sessionTenantId;
+        kioskId = `session_${session.userId.slice(0, 8)}`;
       }
 
-      const [config] = await db
-        .select({
-          id: organizations.id,
-          name: organizations.name,
-          allowMultiplePunches: organizations.allowMultiplePunches,
-          minimumPunchGapMinutes: organizations.minimumPunchGapMinutes,
-          autoCheckout: organizations.autoCheckout,
-          autoCheckoutTime: organizations.autoCheckoutTime,
-          gracePeriodMinutes: organizations.gracePeriodMinutes,
-          lateAfterTime: organizations.lateAfterTime,
-          faceMatchThreshold: organizations.faceMatchThreshold,
-        })
-        .from(organizations)
-        .where(eq(organizations.id, orgId))
-        .limit(1);
-
-      if (!config) {
-        return NextResponse.json(
-          {
-            success: false,
-            message: "Organization not found",
-            data: null,
-          },
-          { status: 404 }
-        );
+      const config = await kioskRepository.getOrganizationKioskConfig(orgId);
+      if (!config || config.status === "suspended") {
+        return createApiResponse({
+          success: false,
+          message: "Organization not found or suspended",
+          status: 404,
+        });
       }
 
-      const [profiles, activeSites] = await Promise.all([
-        db
-          .select({
-            employeeId: faceProfiles.employeeId,
-            embedding: faceProfiles.embedding,
-            name: employees.name,
-            employeeCode: employees.employeeCode,
-          })
-          .from(faceProfiles)
-          .innerJoin(employees, eq(faceProfiles.employeeId, employees.id))
-          .where(
-            and(
-              eq(faceProfiles.organizationId, orgId),
-              eq(employees.status, "active"),
-              isNull(employees.deletedAt)
-            )
-          ),
-        db
-          .select({
-            id: sites.id,
-            name: sites.name,
-            latitude: sites.latitude,
-            longitude: sites.longitude,
-            radius: sites.radius,
-          })
-          .from(sites)
-          .where(
-            and(
-              eq(sites.organizationId, orgId),
-              eq(sites.status, "active"),
-              isNull(sites.deletedAt)
-            )
-          ),
-      ]);
+      const { profiles, sites } = await kioskRepository.getKioskSyncPayload(orgId, allowedSiteId);
 
       const kioskToken = await signKioskToken({
         organizationId: orgId,
-        kioskId: `kiosk-${orgId.slice(0, 8)}`,
+        kioskId,
+        allowedSiteId,
       });
 
-      return NextResponse.json({
+      return createApiResponse({
         success: true,
-        message: "Kiosk data retrieved successfully",
+        message: "Kiosk synchronized successfully",
         data: {
-          profiles,
-          config,
-          sites: activeSites,
           kioskToken,
+          kioskId,
+          allowedSiteId: allowedSiteId ?? null,
+          config: {
+            id: config.id,
+            name: config.name,
+            timezone: config.timezone,
+            allowMultiplePunches: config.allowMultiplePunches,
+            minimumPunchGapMinutes: config.minimumPunchGapMinutes,
+            autoCheckout: config.autoCheckout,
+            autoCheckoutTime: config.autoCheckoutTime,
+            gracePeriodMinutes: config.gracePeriodMinutes,
+            lateAfterTime: config.lateAfterTime,
+            faceMatchThreshold: config.faceMatchThreshold,
+            faceLightingThreshold: config.faceLightingThreshold,
+            faceMinSize: config.faceMinSize,
+            attendanceFaceEnabled: config.attendanceFaceEnabled,
+            attendancePinFallbackEnabled: config.attendancePinFallbackEnabled,
+          },
+          sites,
+          profiles,
         },
       });
-    } catch (err: unknown) {
-      const error = err as Error;
-      logger.error("Failed to sync kiosk data", error);
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Failed to sync kiosk data",
-          data: null,
-        },
-        { status: 500 }
-      );
+    } catch (error) {
+      return handleApiError(error, "Failed to synchronize kiosk data", "GET /api/attendance/kiosk-sync");
     }
   });
 }

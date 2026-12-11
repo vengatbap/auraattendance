@@ -1,15 +1,16 @@
-import { db } from "@/db";
+import { db, type DbClient } from "@/db";
 import { payslips } from "@/db/schema";
-import { eq, and } from "drizzle-orm";
+import { eq, and, desc } from "drizzle-orm";
 
 export class PayslipRepository {
   static async insertBatch(
     organizationId: string,
     runId: string,
-    items: (typeof payslips.$inferInsert)[]
+    items: (typeof payslips.$inferInsert)[],
+    dbClient: DbClient = db
   ) {
     if (items.length === 0) return [];
-    
+
     const values = items.map((i) => ({
       organizationId,
       payrollRunId: runId,
@@ -26,18 +27,58 @@ export class PayslipRepository {
       createdBy: i.createdBy,
     }));
 
-    return await db.insert(payslips).values(values).returning();
+    return await dbClient.insert(payslips).values(values).returning();
   }
 
-  static async findByRunId(organizationId: string, runId: string) {
-    return await db.query.payslips.findMany({
+  static async findByRunId(organizationId: string, runId: string, dbClient: DbClient = db) {
+    return await dbClient.query.payslips.findMany({
       where: and(
         eq(payslips.payrollRunId, runId),
         eq(payslips.organizationId, organizationId)
       ),
       with: {
         employee: true,
-      }
+      },
+    });
+  }
+
+  static async listByOrganization(organizationId: string) {
+    return await db.query.payslips.findMany({
+      where: eq(payslips.organizationId, organizationId),
+      orderBy: [desc(payslips.issuedAt)],
+      with: {
+        employee: true,
+        run: {
+          with: {
+            period: true,
+          },
+        },
+      },
+    });
+  }
+
+  static async findLatestForEmployee(organizationId: string, employeeId: string, runId?: string) {
+    return await db.query.payslips.findFirst({
+      where: runId
+        ? and(
+            eq(payslips.organizationId, organizationId),
+            eq(payslips.employeeId, employeeId),
+            eq(payslips.payrollRunId, runId)
+          )
+        : and(
+            eq(payslips.organizationId, organizationId),
+            eq(payslips.employeeId, employeeId)
+          ),
+      orderBy: [desc(payslips.issuedAt)],
+      with: {
+        employee: true,
+        run: {
+          with: {
+            period: true,
+          },
+        },
+        item: true,
+      },
     });
   }
 
@@ -51,7 +92,7 @@ export class PayslipRepository {
         employee: true,
         run: true,
         item: true,
-      }
+      },
     });
   }
 }

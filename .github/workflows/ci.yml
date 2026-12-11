@@ -1,0 +1,49 @@
+name: CI Quality Gates
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Type-check, Lint, Unit Tests & Build
+    runs-on: ubuntu-latest
+
+    env:
+      JWT_SECRET: ci-test-jwt-secret-placeholder-minimum-32-chars
+      ENCRYPTION_KEY: ci-test-encryption-key-placeholder-32-chars
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript type check
+        run: npm run type-check
+
+      - name: ESLint check
+        run: npm run lint
+
+      - name: Unit tests (isolated, no prod DB mutation)
+        run: npm test
+
+      - name: Routing policy check
+        run: npx tsx scripts/test-routing.ts
+
+      - name: Next.js production build
+        run: npm run build

@@ -30,11 +30,13 @@ export function UserMenu({ user }: UserMenuProps) {
   }, []);
 
   const handleLogout = async () => {
+    navigator.serviceWorker?.controller?.postMessage({ type: "CLEAR_CACHES" });
     await fetch("/api/auth/logout", { method: "POST" });
     window.location.href = "/login";
   };
 
   const handleExitSupport = async () => {
+    navigator.serviceWorker?.controller?.postMessage({ type: "CLEAR_CACHES" });
     await fetch("/api/admin/tenants/exit", { method: "POST" });
     window.location.href = "/admin";
   };

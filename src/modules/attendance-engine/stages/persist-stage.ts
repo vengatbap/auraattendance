@@ -1,33 +1,37 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 import { PunchStage } from "../engine/pipeline";
 import { PunchContext } from "../engine/context";
 import { AttendanceEngineRepository } from "../repository/attendance-engine.repository";
-import { db } from "@/db";
-import { attendanceLogs } from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { formatOrgDateString } from "./attendance-state-stage";
 import { PunchResult } from "../types";
 
 export class PersistStage implements PunchStage {
   async execute(context: PunchContext): Promise<void> {
     if (context.outcome === undefined) {
-      context.outcome = "REJECTED"; // fallback
+      context.outcome = "REJECTED";
     }
 
     const orgId = context.trusted.organizationId;
     const tz = context.organization?.timezone || "UTC";
     const clientEventId = context.input.clientEventId;
 
-    // Resolve date in organization timezone
-    const dateString = this.getOrgDateString(context.trusted.receivedAt, tz);
+    const occurredDate =
+      context.input.isOffline && context.input.capturedAt && !isNaN(Date.parse(context.input.capturedAt))
+        ? new Date(context.input.capturedAt)
+        : context.trusted.receivedAt;
 
-    const occurredDate = context.input.capturedAt ? new Date(context.input.capturedAt) : context.trusted.receivedAt;
+    const dateString = formatOrgDateString(occurredDate, tz);
 
-    // Compile event payload
+    // True [0..1] similarity score (higher = better match) derived from Euclidean distance
+    const similarityScore =
+      context.faceDistance !== undefined
+        ? Math.max(0, Math.min(1, Number((1 - context.faceDistance).toFixed(4))))
+        : null;
+
     const eventInsert = {
       organizationId: orgId,
       employeeId: context.employee?.id ?? null,
       siteId: context.site?.id ?? null,
-      clientEventId: clientEventId,
+      clientEventId,
       eventType: context.result?.action || "CHECK_IN",
       outcome: context.outcome,
       capturedAt: occurredDate,
@@ -48,23 +52,26 @@ export class PersistStage implements PunchStage {
       requestId: context.requestId,
       authenticationMethod: context.authMethod || "FACE",
       authenticationResult: context.authResult || "FAILED",
+      performedBy: context.trusted.performedBy ?? null,
     };
 
     try {
       if (context.outcome === "REJECTED" || !context.employee) {
-        // Persist only the rejected event
         const savedEvent = await AttendanceEngineRepository.persistEventOnly(eventInsert);
         context.attendanceEvent = savedEvent;
       } else {
-        // Atomic transaction to save event and update/create daily session logs
         const resolvedAction = context.result?.action;
 
-        const result = await AttendanceEngineRepository.persistPunchTransaction(eventInsert, async () => {
-          if (resolvedAction === "CHECK_IN") {
-            const statusVal = (context.resolvedStatus || "PRESENT").toLowerCase() as "present" | "late" | "absent";
-            const [insertedLog] = await db
-              .insert(attendanceLogs)
-              .values({
+        const result = await AttendanceEngineRepository.persistPunchTransaction(
+          eventInsert,
+          async (tx) => {
+            if (resolvedAction === "CHECK_IN") {
+              const statusVal = (context.resolvedStatus || "PRESENT").toLowerCase() as
+                | "present"
+                | "late"
+                | "absent";
+
+              return await AttendanceEngineRepository.insertAttendanceLog(tx, {
                 organizationId: orgId,
                 employeeId: context.employee!.id,
                 siteId: context.site?.id ?? null,
@@ -74,7 +81,7 @@ export class PersistStage implements PunchStage {
                 deviceInfo: context.input.deviceInfo ?? null,
                 browser: context.input.browser ?? null,
                 photoUrl: context.input.photoUrl ?? null,
-                confidenceScore: context.faceDistance ?? null,
+                confidenceScore: similarityScore,
                 gpsDistanceMeters: context.gpsDistanceMeters ?? null,
                 gpsLatitude: context.input.latitude ?? null,
                 gpsLongitude: context.input.longitude ?? null,
@@ -84,34 +91,31 @@ export class PersistStage implements PunchStage {
                 requestId: context.requestId,
                 isOffline: context.input.isOffline ?? false,
                 authenticationMethod: context.authMethod || "FACE",
-                authenticationResult: context.authResult || "FAILED",
-              })
-              .returning();
-            return insertedLog;
-          } else {
-            // CHECK_OUT update
+                authenticationResult: context.authResult || "VERIFIED",
+                performedBy: context.trusted.performedBy ?? null,
+              });
+            }
+
             const logId = context.currentLog?.id;
             if (!logId) return null;
 
-            // Merge flags
             const previousFlags = (context.currentLog?.flags || []) as string[];
             const mergedFlags = Array.from(new Set([...previousFlags, ...context.flags]));
 
-            const [updatedLog] = await db
-              .update(attendanceLogs)
-              .set({
+            return await AttendanceEngineRepository.updateAttendanceLogCheckout(
+              tx,
+              logId,
+              orgId,
+              context.currentLog!.version ?? 1,
+              {
                 checkOutTime: occurredDate,
                 flags: mergedFlags,
                 requestId: context.requestId,
                 isOffline: context.currentLog!.isOffline || (context.input.isOffline ?? false),
-                updatedAt: new Date(),
-                version: (context.currentLog!.version ?? 1) + 1,
-              })
-              .where(eq(attendanceLogs.id, logId))
-              .returning();
-            return updatedLog;
+              }
+            );
           }
-        });
+        );
 
         context.attendanceEvent = result.event;
         if (result.log) {
@@ -119,10 +123,18 @@ export class PersistStage implements PunchStage {
         }
       }
     } catch (err: unknown) {
-      const errAny = err as unknown as any;
-      const isUniqueViolation = errAny?.code === "23505" || String(err).includes("unique constraint") || String(err).includes("duplicate key");
+      const errObj = err as { code?: string; cause?: { code?: string } };
+      const pgCode = errObj?.code || errObj?.cause?.code;
+      const isUniqueViolation =
+        pgCode === "23505" ||
+        String(err).includes("unique constraint") ||
+        String(err).includes("duplicate key");
+
       if (isUniqueViolation && clientEventId) {
-        const existingEvent = await AttendanceEngineRepository.findEventByIdempotency(orgId, clientEventId);
+        const existingEvent = await AttendanceEngineRepository.findEventByIdempotency(
+          orgId,
+          clientEventId
+        );
         if (existingEvent) {
           context.isIdempotentRepeat = true;
           context.originalResult = existingEvent.resultSnapshot as PunchResult;
@@ -132,26 +144,4 @@ export class PersistStage implements PunchStage {
       throw err;
     }
   }
-
-  private getOrgDateString(date: Date, timezone: string): string {
-    try {
-      const formatter = new Intl.DateTimeFormat("en-US", {
-        timeZone: timezone,
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-      });
-      const parts = formatter.formatToParts(date);
-      const year = parts.find((p) => p.type === "year")?.value;
-      const month = parts.find((p) => p.type === "month")?.value;
-      const day = parts.find((p) => p.type === "day")?.value;
-      return `${year}-${month}-${day}`;
-    } catch {
-      const yyyy = date.getFullYear();
-      const mm = String(date.getMonth() + 1).padStart(2, "0");
-      const dd = String(date.getDate()).padStart(2, "0");
-      return `${yyyy}-${mm}-${dd}`;
-    }
-  }
 }
-

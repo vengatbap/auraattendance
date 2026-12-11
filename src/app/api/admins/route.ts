@@ -1,38 +1,25 @@
 import { NextRequest } from "next/server";
 import { getSession, getTenantId } from "@/lib/auth";
-import { db } from "@/db";
-import { users } from "@/db/schema";
 import bcrypt from "bcryptjs";
-import { and, eq, ne, isNull, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { PermissionService } from "@/lib/rbac";
 import { AuditService } from "@/modules/audit/service/audit.service";
 import { createApiResponse } from "@/lib/api-response";
+import { parseJsonBody, handleApiError } from "@/lib/api-helpers";
+import { authRepository } from "@/modules/auth/repository/auth.repository";
 
 const CreateAdminSchema = z.object({
-  email: z.string().email(),
-  name: z.string().min(2),
-  password: z.string().min(8),
+  email: z.string().email().trim().toLowerCase(),
+  name: z.string().trim().min(2).max(255),
+  password: z.string().min(8).max(128),
   role: z.enum(["admin", "manager", "viewer"]).default("admin"),
 });
 
-const safeUserColumns = {
-  id: users.id,
-  organizationId: users.organizationId,
-  email: users.email,
-  name: users.name,
-  role: users.role,
-  isPlatformUser: users.isPlatformUser,
-  createdAt: users.createdAt,
-  updatedAt: users.updatedAt,
-  version: users.version,
-};
-
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const session = await getSession();
     const tenantId = getTenantId(session);
-    if (!session || (!tenantId && !session.isPlatformUser)) {
+    if (!session || !tenantId) {
       return createApiResponse({
         success: false,
         message: "Unauthorized",
@@ -48,16 +35,12 @@ export async function GET() {
       });
     }
 
-    const conditions: SQL[] = [isNull(users.deletedAt)];
-    if (tenantId) {
-      conditions.push(eq(users.organizationId, tenantId));
-      conditions.push(ne(users.isPlatformUser, true));
-    }
+    const rawLimit = Number.parseInt(req.nextUrl.searchParams.get("limit") || "100", 10);
+    const rawOffset = Number.parseInt(req.nextUrl.searchParams.get("offset") || "0", 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 200) : 100;
+    const offset = Number.isFinite(rawOffset) ? Math.max(rawOffset, 0) : 0;
 
-    const admins = await db
-      .select(safeUserColumns)
-      .from(users)
-      .where(and(...conditions));
+    const admins = await authRepository.listTenantAdmins(tenantId, limit, offset);
 
     return createApiResponse({
       success: true,
@@ -65,12 +48,7 @@ export async function GET() {
       data: admins,
     });
   } catch (error) {
-    console.error("Failed to fetch admins:", error);
-    return createApiResponse({
-      success: false,
-      message: "Failed to fetch admins",
-      status: 500,
-    });
+    return handleApiError(error, "Failed to fetch admins", "GET /api/admins");
   }
 }
 
@@ -94,8 +72,9 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const body = await req.json();
-    const result = CreateAdminSchema.safeParse(body);
+    const bodyResult = await parseJsonBody(req);
+    if (bodyResult.error) return bodyResult.error;
+    const result = CreateAdminSchema.safeParse(bodyResult.data);
 
     if (!result.success) {
       return createApiResponse({
@@ -108,11 +87,7 @@ export async function POST(req: NextRequest) {
 
     const { email, name, password, role } = result.data;
 
-    const [existingAdmin] = await db
-      .select({ id: users.id })
-      .from(users)
-      .where(eq(users.email, email))
-      .limit(1);
+    const existingAdmin = await authRepository.findAnyUserByEmail(email);
 
     if (existingAdmin) {
       return createApiResponse({
@@ -124,18 +99,13 @@ export async function POST(req: NextRequest) {
 
     const passwordHash = await bcrypt.hash(password, 12);
 
-    const [newAdmin] = await db
-      .insert(users)
-      .values({
-        email,
-        name,
-        passwordHash,
-        role,
-        organizationId: tenantId,
-        isPlatformUser: false,
-        version: 1,
-      })
-      .returning(safeUserColumns);
+    const newAdmin = await authRepository.createSafeAdminUser({
+      email,
+      name,
+      passwordHash,
+      role,
+      organizationId: tenantId,
+    });
 
     await AuditService.log({
       organizationId: tenantId,
@@ -153,11 +123,6 @@ export async function POST(req: NextRequest) {
       status: 201,
     });
   } catch (error) {
-    console.error("Error creating user:", error);
-    return createApiResponse({
-      success: false,
-      message: "Failed to create user",
-      status: 500,
-    });
+    return handleApiError(error, "Failed to create user", "POST /api/admins");
   }
 }

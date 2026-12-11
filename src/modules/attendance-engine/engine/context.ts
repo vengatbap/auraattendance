@@ -1,5 +1,5 @@
 import { organizations, employees, sites, attendanceLogs, attendanceEvents } from "@/db/schema";
-import { PunchInput, TrustedAttendanceContext, PunchResult, AttendanceFlag, AttendanceEventType, AttendanceOutcome } from "../types";
+import { PunchInput, TrustedAttendanceContext, PunchResult, AttendanceFlag, AttendanceOutcome } from "../types";
 
 export type OrganizationEntity = typeof organizations.$inferSelect;
 export type EmployeeEntity = typeof employees.$inferSelect;

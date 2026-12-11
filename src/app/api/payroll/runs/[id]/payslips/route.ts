@@ -11,7 +11,7 @@ export async function GET(
 ) {
   try {
     const user = await requireActiveTenantContext();
-    if (PermissionService.cannot(user, "payroll.read")) {
+    if (PermissionService.cannot(user, "payroll.payslip.read")) {
       return createApiResponse({ success: false, message: "Forbidden", status: 403, errors: { code: "FORBIDDEN" } });
     }
 

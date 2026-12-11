@@ -1,30 +1,30 @@
-import { getSession, getTenantId } from "@/lib/auth";
+import { requireActiveTenantContext } from "@/lib/auth";
 import { PermissionService } from "@/modules/permissions/service/permission.service";
 import { redirect } from "next/navigation";
-import { db } from "@/db";
-import { payrollPeriods } from "@/db/schema";
-import { eq, desc } from "drizzle-orm";
+import { PayrollPeriodRepository } from "@/modules/payroll/repository/payroll-period.repository";
 import Link from "next/link";
+import { Button } from "@/components/ui/button";
+import { Plus } from "lucide-react";
 
 export default async function PayRunsPage() {
-  const session = await getSession();
-  const tenantId = getTenantId(session);
-  if (!session || !tenantId || PermissionService.cannot(session, "payroll.read")) {
+  const session = await requireActiveTenantContext();
+  if (PermissionService.cannot(session, "payroll.read")) {
     redirect("/dashboard");
   }
 
-  const periods = await db.query.payrollPeriods.findMany({
-    where: eq(payrollPeriods.organizationId, tenantId),
-    orderBy: [desc(payrollPeriods.periodStart)],
-    with: {
-      runs: true,
-    }
-  });
+  const periods = await PayrollPeriodRepository.listWithRuns(session.organizationId);
 
   return (
     <div className="p-6">
       <div className="flex justify-between items-center mb-6">
         <h1 className="text-2xl font-bold">Payroll Runs</h1>
+        {PermissionService.can(session, "payroll.create") && (
+          <Link href="/dashboard/payroll/periods/new">
+            <Button variant="outline">
+              <Plus className="mr-2 h-4 w-4" /> New Period
+            </Button>
+          </Link>
+        )}
       </div>
       
       <div className="bg-white shadow rounded-md overflow-hidden">

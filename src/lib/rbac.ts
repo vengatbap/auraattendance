@@ -52,6 +52,20 @@ export const permissions = [
   "payroll.payslip.read",
   "payroll.export",
 
+  // Phase 3-5 Permissions (Approvals, Scheduling, Compliance, Employee Self-Service)
+  "approvals.read",
+  "approvals.decide",
+  "approvals.manage",
+
+  "scheduling.read",
+  "scheduling.manage",
+  "scheduling.swap",
+
+  "compliance.read",
+  "compliance.manage",
+
+  "ess.read",
+
   // Platform Permissions (Super Admin/Operators only)
   "platform.dashboard.read",
   "platform.organizations.read",
@@ -110,6 +124,15 @@ export const ROLE_PERMISSIONS: Record<string, Permission[]> = {
     "payroll.salary.update",
     "payroll.payslip.read",
     "payroll.export",
+    "approvals.read",
+    "approvals.decide",
+    "approvals.manage",
+    "scheduling.read",
+    "scheduling.manage",
+    "scheduling.swap",
+    "compliance.read",
+    "compliance.manage",
+    "ess.read",
   ],
   admin: [
     "attendance.read",
@@ -156,6 +179,15 @@ export const ROLE_PERMISSIONS: Record<string, Permission[]> = {
     "payroll.salary.update",
     "payroll.payslip.read",
     "payroll.export",
+    "approvals.read",
+    "approvals.decide",
+    "approvals.manage",
+    "scheduling.read",
+    "scheduling.manage",
+    "scheduling.swap",
+    "compliance.read",
+    "compliance.manage",
+    "ess.read",
   ],
   manager: [
     "attendance.read",
@@ -176,6 +208,13 @@ export const ROLE_PERMISSIONS: Record<string, Permission[]> = {
     "leave.reject",
     "leave.cancel",
     "payroll.read",
+    "approvals.read",
+    "approvals.decide",
+    "scheduling.read",
+    "scheduling.manage",
+    "scheduling.swap",
+    "compliance.read",
+    "ess.read",
   ],
   viewer: [
     "attendance.read",
@@ -185,6 +224,19 @@ export const ROLE_PERMISSIONS: Record<string, Permission[]> = {
     "report.read",
     "settings.read",
     "leave.read",
+    "scheduling.read",
+    "compliance.read",
+    "ess.read",
+  ],
+  employee: [
+    "ess.read",
+    "attendance.read",
+    "leave.read",
+    "leave.create",
+    "leave.submit",
+    "scheduling.read",
+    "scheduling.swap",
+    "payroll.payslip.read",
   ],
 };
 

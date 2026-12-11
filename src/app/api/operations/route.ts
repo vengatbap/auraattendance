@@ -1,10 +1,9 @@
-import { NextRequest } from "next/server";
 import { getSession, getTenantId } from "@/lib/auth";
 import { OperationsService } from "@/modules/operations/service/operations.service";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
 
-export async function GET(req: NextRequest) {
+export async function GET() {
   try {
     const session = await getSession();
     const orgId = getTenantId(session);

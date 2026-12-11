@@ -33,13 +33,35 @@ function Switch({ checked, onCheckedChange, disabled }: SwitchProps) {
   );
 }
 
-import { Save, Loader, Key, Mail, ShieldAlert, Phone } from "lucide-react";
+import { Save, Loader, Key, Mail, ShieldAlert, Phone, Trash2, Plus } from "lucide-react";
 import { toast } from "sonner";
+
+interface KioskDeviceItem {
+  id: string;
+  name: string;
+  siteId: string | null;
+  keyPrefix: string;
+  status: string;
+  lastUsedAt: string | null;
+  createdAt: string;
+}
+
+interface SiteOption {
+  id: string;
+  name: string;
+}
 
 export default function SettingsPage() {
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [apiKey, setApiKey] = useState("");
+
+  const [kioskDevices, setKioskDevices] = useState<KioskDeviceItem[]>([]);
+  const [sites, setSites] = useState<SiteOption[]>([]);
+  const [newKioskName, setNewKioskName] = useState("");
+  const [newKioskSiteId, setNewKioskSiteId] = useState("");
+  const [provisioningKiosk, setProvisioningKiosk] = useState(false);
+  const [issuedKioskKey, setIssuedKioskKey] = useState<string | null>(null);
 
   const [settings, setSettings] = useState({
     name: "",
@@ -52,7 +74,9 @@ export default function SettingsPage() {
     autoCheckoutTime: "23:59",
     gracePeriodMinutes: 15,
     lateAfterTime: "09:15",
-    faceMatchThreshold: 0.6,
+    faceMatchThreshold: 0.55,
+    attendanceFaceEnabled: true,
+    attendancePinFallbackEnabled: true,
     whatsappEnabled: false,
     smsEnabled: false,
     smtpHost: "",
@@ -62,45 +86,74 @@ export default function SettingsPage() {
     smtpFromEmail: "",
   });
 
-  useEffect(() => {
-    async function loadSettings() {
-      try {
-        const res = await fetch("/api/settings");
-        if (!res.ok) throw new Error();
-        const result = await res.json();
-        if (result.success && result.data) {
-          const org = result.data;
-          setSettings({
-            name: org.name || "",
-            companyName: org.companyName || "",
-            timezone: org.timezone || "UTC",
-            supportEmail: org.supportEmail || "",
-            allowMultiplePunches: org.allowMultiplePunches ?? true,
-            minimumPunchGapMinutes: org.minimumPunchGapMinutes ?? 30,
-            autoCheckout: org.autoCheckout ?? false,
-            autoCheckoutTime: org.autoCheckoutTime || "23:59",
-            gracePeriodMinutes: org.gracePeriodMinutes ?? 15,
-            lateAfterTime: org.lateAfterTime || "09:15",
-            faceMatchThreshold: org.faceMatchThreshold ?? 0.6,
-            whatsappEnabled: org.whatsappEnabled ?? false,
-            smsEnabled: org.smsEnabled ?? false,
-            smtpHost: org.smtpSettings?.host || "",
-            smtpPort: org.smtpSettings?.port || 587,
-            smtpUser: org.smtpSettings?.user || "",
-            smtpPass: org.smtpSettings?.pass || "",
-            smtpFromEmail: org.smtpSettings?.fromEmail || "",
-          });
-        }
-      } catch {
-        toast.error("Failed to load settings");
-      } finally {
-        setLoading(false);
+  async function loadSettings() {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const [settingsRes, devicesRes, sitesRes] = await Promise.all([
+        fetch("/api/settings"),
+        fetch("/api/kiosk/devices"),
+        fetch("/api/sites"),
+      ]);
+      if (!settingsRes.ok) {
+        const errBody = await settingsRes.json().catch(() => null);
+        throw new Error(errBody?.message || errBody?.error || "Failed to load settings");
       }
+      const result = await settingsRes.json();
+      if (result.success && result.data) {
+        const org = result.data;
+        setSettings({
+          name: org.name || "",
+          companyName: org.companyName || "",
+          timezone: org.timezone || "UTC",
+          supportEmail: org.supportEmail || "",
+          allowMultiplePunches: org.allowMultiplePunches ?? true,
+          minimumPunchGapMinutes: org.minimumPunchGapMinutes ?? 30,
+          autoCheckout: org.autoCheckout ?? false,
+          autoCheckoutTime: org.autoCheckoutTime || "23:59",
+          gracePeriodMinutes: org.gracePeriodMinutes ?? 15,
+          lateAfterTime: org.lateAfterTime || "09:15",
+          faceMatchThreshold: org.faceMatchThreshold ?? 0.55,
+          attendanceFaceEnabled: org.attendanceFaceEnabled ?? true,
+          attendancePinFallbackEnabled: org.attendancePinFallbackEnabled ?? true,
+          whatsappEnabled: org.whatsappEnabled ?? false,
+          smsEnabled: org.smsEnabled ?? false,
+          smtpHost: org.smtpSettings?.host || "",
+          smtpPort: org.smtpSettings?.port || 587,
+          smtpUser: org.smtpSettings?.user || "",
+          smtpPass: org.smtpSettings?.pass || "",
+          smtpFromEmail: org.smtpSettings?.fromEmail || "",
+        });
+      }
+      if (devicesRes.ok) {
+        const devJson = await devicesRes.json();
+        setKioskDevices(devJson.data || []);
+      }
+      if (sitesRes.ok) {
+        const siteJson = await sitesRes.json();
+        setSites(siteJson.data || []);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to load settings";
+      setLoadError(msg);
+      toast.error(msg);
+    } finally {
+      setLoading(false);
     }
-    void loadSettings();
+  }
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void loadSettings();
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   async function handleSave() {
+    if (loadError) {
+      toast.error("Cannot save while settings failed to load. Please retry first.");
+      return;
+    }
     setSaving(true);
     try {
       const payload = {
@@ -115,6 +168,8 @@ export default function SettingsPage() {
         gracePeriodMinutes: settings.gracePeriodMinutes,
         lateAfterTime: settings.lateAfterTime,
         faceMatchThreshold: settings.faceMatchThreshold,
+        attendanceFaceEnabled: settings.attendanceFaceEnabled,
+        attendancePinFallbackEnabled: settings.attendancePinFallbackEnabled,
         whatsappEnabled: settings.whatsappEnabled,
         smsEnabled: settings.smsEnabled,
         smtpSettings: settings.smtpHost
@@ -135,24 +190,68 @@ export default function SettingsPage() {
       });
 
       const result = await res.json();
-      if (!res.ok || !result.success) throw new Error();
+      if (!res.ok || !result.success) {
+        throw new Error(result.message || result.error || "Failed to save settings");
+      }
 
       toast.success("Settings updated successfully");
-    } catch {
-      toast.error("Failed to save settings");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save settings");
     } finally {
       setSaving(false);
     }
   }
 
-  function generateApiKey() {
-    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    let token = "aura_live_";
-    for (let i = 0; i < 32; i++) {
-      token += chars.charAt(Math.floor(Math.random() * chars.length));
+  async function handleProvisionKiosk() {
+    const trimmed = newKioskName.trim();
+    if (trimmed.length < 2) {
+      toast.error("Enter a terminal name (at least 2 characters)");
+      return;
     }
-    setApiKey(token);
-    toast.success("New developer API Key generated!");
+    setProvisioningKiosk(true);
+    setIssuedKioskKey(null);
+    try {
+      const res = await fetch("/api/kiosk/devices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: trimmed,
+          siteId: newKioskSiteId || null,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.message || json.error || "Failed to provision kiosk terminal");
+      }
+      setIssuedKioskKey(json.data.apiKey);
+      setNewKioskName("");
+      setNewKioskSiteId("");
+      toast.success("Kiosk device key provisioned!");
+      const listRes = await fetch("/api/kiosk/devices");
+      if (listRes.ok) {
+        const devJson = await listRes.json();
+        setKioskDevices(devJson.data || []);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to provision kiosk terminal");
+    } finally {
+      setProvisioningKiosk(false);
+    }
+  }
+
+  async function handleRevokeKiosk(id: string) {
+    if (!confirm("Revoke this kiosk terminal key? The tablet will be unable to sync or punch.")) return;
+    try {
+      const res = await fetch(`/api/kiosk/devices?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.message || "Failed to revoke kiosk terminal");
+      }
+      toast.success("Kiosk terminal revoked");
+      setKioskDevices((prev) => prev.map((d) => (d.id === id ? { ...d, status: "revoked" } : d)));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to revoke kiosk terminal");
+    }
   }
 
   if (loading) {
@@ -170,11 +269,25 @@ export default function SettingsPage() {
           <h1 className="text-3xl font-bold">Settings</h1>
           <p className="text-slate-400 mt-2">Manage workspace preferences, alerts configurations, and API keys</p>
         </div>
-        <Button onClick={handleSave} disabled={saving} className="bg-blue-600 hover:bg-blue-700 h-11 px-5 rounded-2xl font-bold">
+        <Button onClick={handleSave} disabled={saving || Boolean(loadError)} className="bg-blue-600 hover:bg-blue-700 h-11 px-5 rounded-2xl font-bold">
           {saving ? <Loader className="size-4 animate-spin mr-2" /> : <Save className="size-4 mr-2" />}
           Save Configuration
         </Button>
       </div>
+
+      {loadError && (
+        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-4 text-xs text-red-300 flex items-center justify-between gap-4">
+          <span>Unable to load organization settings: {loadError}. Saving is disabled to prevent overwriting your configuration.</span>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void loadSettings()}
+            className="border-red-500/40 bg-transparent text-red-200 hover:bg-red-500/20"
+          >
+            Retry
+          </Button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left Side forms */}
@@ -269,19 +382,44 @@ export default function SettingsPage() {
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label className="text-slate-300 text-xs font-semibold">Face Cosine Match Quality Threshold</Label>
+                  <Label className="text-slate-300 text-xs font-semibold">Face Euclidean Distance Threshold (0.30 – 0.65)</Label>
                   <Input
                     type="number"
-                    step="0.05"
+                    min="0.30"
+                    max="0.65"
+                    step="0.01"
                     value={settings.faceMatchThreshold}
-                    onChange={(e) => setSettings({ ...settings, faceMatchThreshold: parseFloat(e.target.value) || 0.6 })}
+                    onChange={(e) => setSettings({ ...settings, faceMatchThreshold: parseFloat(e.target.value) || 0.55 })}
                     className="bg-slate-950 border-slate-900 text-slate-100"
                   />
+                  <p className="text-[10px] text-slate-500">Lower = stricter matching (recommended: 0.50–0.55).</p>
                 </div>
               </div>
 
               <div className="pt-3 border-t border-slate-900 space-y-3">
                 <div className="flex items-center justify-between">
+                  <div>
+                    <Label className="text-xs font-bold text-slate-200">Face Biometric Attendance</Label>
+                    <p className="text-[10px] text-slate-500 mt-1">Require/allow face recognition verification on attendance terminals.</p>
+                  </div>
+                  <Switch
+                    checked={settings.attendanceFaceEnabled}
+                    onCheckedChange={(checked: boolean) => setSettings({ ...settings, attendanceFaceEnabled: checked })}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between pt-3 border-t border-slate-900">
+                  <div>
+                    <Label className="text-xs font-bold text-slate-200">Employee PIN Fallback</Label>
+                    <p className="text-[10px] text-slate-500 mt-1">Allow enrolled employees to punch using Employee Code + PIN when camera fails.</p>
+                  </div>
+                  <Switch
+                    checked={settings.attendancePinFallbackEnabled}
+                    onCheckedChange={(checked: boolean) => setSettings({ ...settings, attendancePinFallbackEnabled: checked })}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between pt-3 border-t border-slate-900">
                   <div>
                     <Label className="text-xs font-bold text-slate-200">Allow Multiple Punches Daily</Label>
                     <p className="text-[10px] text-slate-500 mt-1">If enabled, secondary punches update check-out times instead of failing.</p>
@@ -416,33 +554,102 @@ export default function SettingsPage() {
             </CardContent>
           </Card>
 
-          {/* API Keys Generator */}
+          {/* Kiosk Terminal Provisioning */}
           <Card className="bg-slate-950/40 border-slate-900 rounded-3xl shadow-xl">
             <CardHeader>
               <CardTitle className="text-base font-bold flex items-center gap-2">
                 <Key className="size-4.5 text-blue-500" />
-                Developer Access Tokens
+                Kiosk Terminal Keys
               </CardTitle>
-              <CardDescription className="text-slate-500 text-xs">For custom integrations and webhooks.</CardDescription>
+              <CardDescription className="text-slate-500 text-xs">
+                Provision revocable per-tenant keys to authenticate attendance kiosks.
+              </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              {apiKey ? (
+              <div className="space-y-2">
+                <Input
+                  value={newKioskName}
+                  onChange={(e) => setNewKioskName(e.target.value)}
+                  placeholder="Terminal name (e.g. Lobby iPad)"
+                  className="bg-slate-950 border-slate-900 text-slate-100 text-xs"
+                />
+                <select
+                  value={newKioskSiteId}
+                  onChange={(e) => setNewKioskSiteId(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg bg-slate-950 border border-slate-900 text-slate-300 text-xs"
+                >
+                  <option value="">All Organization Sites</option>
+                  {sites.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      Lock to site: {s.name}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  onClick={handleProvisionKiosk}
+                  disabled={provisioningKiosk}
+                  variant="outline"
+                  className="w-full border-slate-800 hover:bg-slate-900/50 h-9 rounded-xl text-xs font-semibold"
+                >
+                  {provisioningKiosk ? (
+                    <Loader className="size-3.5 animate-spin mr-1.5" />
+                  ) : (
+                    <Plus className="size-3.5 mr-1.5" />
+                  )}
+                  Provision Kiosk Key
+                </Button>
+              </div>
+
+              {issuedKioskKey && (
                 <div className="space-y-2">
-                  <Label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Live API Key Token</Label>
-                  <div className="p-3 bg-slate-950 border border-slate-900 rounded-2xl break-all font-mono text-xs text-blue-400 font-bold select-all">
-                    {apiKey}
+                  <Label className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider">
+                    One-Time Kiosk Provisioning Key
+                  </Label>
+                  <div className="p-3 bg-slate-950 border border-emerald-500/30 rounded-2xl break-all font-mono text-xs text-emerald-300 font-bold select-all">
+                    {issuedKioskKey}
                   </div>
-                  <p className="text-[9px] text-amber-500 flex items-center gap-1">
+                  <p className="text-[10px] text-amber-400 flex items-center gap-1">
                     <ShieldAlert className="size-3 shrink-0" />
-                    Copy this key now. It won&apos;t be displayed again.
+                    Copy now and enter on the Kiosk terminal. It cannot be shown again.
                   </p>
                 </div>
-              ) : (
-                <p className="text-slate-500 text-xs">No active credentials generated.</p>
               )}
-              <Button onClick={generateApiKey} variant="outline" className="w-full border-slate-900 hover:bg-slate-900/50 h-10 rounded-xl text-xs font-semibold">
-                Generate API Key Credentials
-              </Button>
+
+              <div className="space-y-2 pt-2 border-t border-slate-900">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  Registered Terminals ({kioskDevices.filter((d) => d.status === "active").length} active)
+                </p>
+                {kioskDevices.length === 0 ? (
+                  <p className="text-slate-500 text-xs">No kiosk terminals provisioned yet.</p>
+                ) : (
+                  <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                    {kioskDevices.map((device) => (
+                      <div
+                        key={device.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-slate-900 bg-slate-950/60 px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-slate-200 truncate">{device.name}</p>
+                          <p className="text-[10px] font-mono text-slate-500">
+                            {device.keyPrefix}... • {device.status}
+                          </p>
+                        </div>
+                        {device.status === "active" && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => handleRevokeKiosk(device.id)}
+                            className="h-7 px-2 text-red-400 hover:bg-red-500/10 hover:text-red-300"
+                            title="Revoke terminal key"
+                          >
+                            <Trash2 className="size-3.5" />
+                          </Button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </CardContent>
           </Card>
         </div>

@@ -1,11 +1,11 @@
+import { NextRequest } from "next/server";
 import { getSession } from "@/lib/auth";
-import { db } from "@/db";
-import { organizations, attendanceLogs } from "@/db/schema";
-import { desc, sql } from "drizzle-orm";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
+import { handleApiError } from "@/lib/api-helpers";
+import { organizationRepository } from "@/modules/platform/organizations/repository/organization.repository";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const session = await getSession();
     if (!session) {
@@ -16,7 +16,6 @@ export async function GET() {
       });
     }
 
-    // RBAC Authorization check
     if (PermissionService.cannot(session, "platform.organizations.read")) {
       return createApiResponse({
         success: false,
@@ -25,24 +24,12 @@ export async function GET() {
       });
     }
 
-    // Query organizations list and dynamically calculate last activity from attendance logs
-    const tenants = await db
-      .select({
-        id: organizations.id,
-        name: organizations.name,
-        slug: organizations.slug,
-        subscriptionPlan: organizations.subscriptionPlan,
-        status: organizations.status,
-        trialEndsAt: organizations.trialEndsAt,
-        createdAt: organizations.createdAt,
-        featureFlags: organizations.featureFlags,
-        lastActivityAt: sql<string>`COALESCE(
-          (SELECT MAX(created_at) FROM ${attendanceLogs} WHERE ${attendanceLogs.organizationId} = ${organizations.id}),
-          ${organizations.updatedAt}
-        )`,
-      })
-      .from(organizations)
-      .orderBy(desc(organizations.createdAt));
+    const rawLimit = Number.parseInt(req.nextUrl.searchParams.get("limit") || "100", 10);
+    const rawOffset = Number.parseInt(req.nextUrl.searchParams.get("offset") || "0", 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 200) : 100;
+    const offset = Number.isFinite(rawOffset) ? Math.max(rawOffset, 0) : 0;
+
+    const tenants = await organizationRepository.listTenantsWithActivity(limit, offset);
 
     return createApiResponse({
       success: true,
@@ -50,11 +37,6 @@ export async function GET() {
       data: tenants,
     });
   } catch (error) {
-    console.error("Failed to fetch tenants:", error);
-    return createApiResponse({
-      success: false,
-      message: "Failed to fetch tenants",
-      status: 500,
-    });
+    return handleApiError(error, "Failed to fetch tenants", "GET /api/admin/tenants");
   }
 }

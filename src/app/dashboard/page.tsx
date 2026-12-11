@@ -1,28 +1,21 @@
 import { attendanceRepository } from "@/modules/attendance/repository/attendance.repository";
 import { redirect } from "next/navigation";
 import Link from "next/link";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { getSession } from "@/lib/auth";
+import { getSession, getTenantId } from "@/lib/auth";
 import { toDateString } from "@/utils";
 import {
-  Users,
   MapPin,
   CheckCircle2,
   Clock,
   ArrowRight,
-  TrendingUp,
   AlertTriangle,
   ScanFace,
   Copy,
-  WifiOff,
-  Sparkles,
   UserPlus,
   Play,
-  Calendar,
-  Activity,
   ShieldCheck,
-  Building2,
+  Activity,
   ChevronRight,
 } from "lucide-react";
 import { OperationsService } from "@/modules/operations/service/operations.service";
@@ -72,11 +65,12 @@ async function getDashboardData(orgId: string) {
 
 export default async function DashboardPage() {
   const session = await getSession();
-  if (!session || !session.organizationId) {
+  const tenantId = getTenantId(session);
+  if (!session || !tenantId) {
     redirect("/login");
   }
 
-  const data = await getDashboardData(session.organizationId);
+  const data = await getDashboardData(tenantId);
 
   const todayFormatted = new Intl.DateTimeFormat("en-US", {
     weekday: "long",

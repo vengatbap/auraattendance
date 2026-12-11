@@ -1,27 +1,24 @@
 import { NextResponse } from "next/server";
-import { db } from "@/db";
-import { sql } from "drizzle-orm";
+import { SystemRepository } from "@/modules/platform/system/repository/system.repository";
 
 export async function GET() {
-  try {
-    // Quick db ping check
-    await db.execute(sql`SELECT 1`);
+  const connected = await SystemRepository.checkDatabaseConnection();
 
-    return NextResponse.json({
-      status: "UP",
-      database: "CONNECTED",
-      timestamp: new Date().toISOString(),
-      uptimeSeconds: Math.round(process.uptime()),
-    });
-  } catch (error) {
-    console.error("Health check error:", error);
+  if (!connected) {
     return NextResponse.json(
       {
         status: "DOWN",
         database: "DISCONNECTED",
-        error: error instanceof Error ? error.message : "Diagnostics check failed",
+        timestamp: new Date().toISOString(),
       },
       { status: 503 }
     );
   }
+
+  return NextResponse.json({
+    status: "UP",
+    database: "CONNECTED",
+    timestamp: new Date().toISOString(),
+    uptimeSeconds: Math.round(process.uptime()),
+  });
 }

@@ -1,36 +1,36 @@
-import { NextResponse } from "next/server";
 import { enterSupportSession, getSession } from "@/lib/auth";
 import { AuditService } from "@/modules/audit/service/audit.service";
-import { db } from "@/db";
-import { organizations } from "@/db/schema";
-import { eq } from "drizzle-orm";
-import { z } from "zod";
-
-const uuidSchema = z.string().uuid();
+import { organizationRepository } from "@/modules/platform/organizations/repository/organization.repository";
+import { createApiResponse } from "@/lib/api-response";
+import { isValidUuid, invalidUuidResponse, handleApiError } from "@/lib/api-helpers";
 
 export async function POST(
-  req: Request,
+  _req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const session = await getSession();
     if (!session || !session.isPlatformUser) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
+      return createApiResponse({
+        success: false,
+        message: "Unauthorized",
+        status: 403,
+      });
     }
 
     const { id } = await params;
-    if (!uuidSchema.safeParse(id).success) {
-      return NextResponse.json({ error: "Invalid tenant identifier" }, { status: 400 });
+    if (!isValidUuid(id)) {
+      return invalidUuidResponse("tenant id");
     }
 
-    const [tenant] = await db
-      .select({ id: organizations.id, name: organizations.name })
-      .from(organizations)
-      .where(eq(organizations.id, id))
-      .limit(1);
+    const tenant = await organizationRepository.findById(id);
 
-    if (!tenant) {
-      return NextResponse.json({ error: "Tenant not found" }, { status: 404 });
+    if (!tenant || tenant.deletedAt) {
+      return createApiResponse({
+        success: false,
+        message: "Tenant not found",
+        status: 404,
+      });
     }
 
     await enterSupportSession(tenant.id);
@@ -44,9 +44,12 @@ export async function POST(
       details: { message: "Platform admin entered support mode", tenantName: tenant.name },
     });
 
-    return NextResponse.json({ success: true });
+    return createApiResponse({
+      success: true,
+      message: "Entered support mode successfully",
+      data: { tenantId: tenant.id, tenantName: tenant.name },
+    });
   } catch (error: unknown) {
-    console.error("Enter support mode error:", error);
-    return NextResponse.json({ error: "Failed to enter support mode" }, { status: 500 });
+    return handleApiError(error, "Failed to enter support mode", "POST /api/admin/tenants/[id]/enter");
   }
 }

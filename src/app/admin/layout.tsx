@@ -1,8 +1,6 @@
 import { ReactNode } from "react";
 import { requirePlatformAccess } from "@/lib/auth";
-import { db } from "@/db";
-import { users } from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { authRepository } from "@/modules/auth/repository/auth.repository";
 import { AppShell } from "@/components/layout/app-shell";
 
 const adminNavItems = [
@@ -18,10 +16,8 @@ const adminNavItems = [
 export default async function AdminLayout({ children }: { children: ReactNode }) {
   const session = await requirePlatformAccess();
 
-  // Fetch complete user data for the topbar
-  const userRecord = await db.query.users.findFirst({
-    where: eq(users.id, session.userId),
-  });
+  // Fetch complete user data for the topbar via repository
+  const userRecord = await authRepository.findUserById(session.userId);
 
   const topbarUser = {
     name: userRecord?.name || "Global Administrator",

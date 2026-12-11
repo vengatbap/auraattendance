@@ -1,4 +1,3 @@
-
 export const AttendanceEventType = {
   CHECK_IN: "CHECK_IN",
   CHECK_OUT: "CHECK_OUT",
@@ -23,8 +22,18 @@ export const AttendanceFlag = {
   GPS_UNAVAILABLE: "GPS_UNAVAILABLE",
   CLOCK_DRIFT: "CLOCK_DRIFT",
   OFFLINE_PIN_PROHIBITED: "OFFLINE_PIN_PROHIBITED",
+  LIVENESS_FAILED: "LIVENESS_FAILED",
+  MULTIPLE_PUNCH_BLOCKED: "MULTIPLE_PUNCH_BLOCKED",
 } as const;
 export type AttendanceFlag = typeof AttendanceFlag[keyof typeof AttendanceFlag];
+
+export interface LivenessMetadata {
+  verified: boolean;
+  challengeType?: "BLINK" | "HEAD_MOTION" | "MULTI_FRAME_VARIANCE";
+  frameVariance?: number;
+  blinkDetected?: boolean;
+  faceCount?: number;
+}
 
 export interface PunchInput {
   clientEventId: string;
@@ -35,6 +44,7 @@ export interface PunchInput {
   pin?: string;
   faceMatchPassed?: boolean;
   descriptor?: number[];
+  liveness?: LivenessMetadata;
   photoUrl?: string;
   latitude?: number;
   longitude?: number;
@@ -48,6 +58,7 @@ export interface TrustedAttendanceContext {
   organizationId: string;
   kioskId?: string;
   allowedSiteId?: string;
+  performedBy?: string;
   requestId: string;
   ipAddress: string;
   receivedAt: Date;
@@ -66,6 +77,8 @@ export interface PunchResult {
     id: string;
     name: string;
   } | null;
+  faceScore?: number;
+  gpsDistanceMeters?: number;
   flags: AttendanceFlag[];
   warnings: string[];
   occurredAt: string;

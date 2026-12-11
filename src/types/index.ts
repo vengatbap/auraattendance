@@ -1,5 +1,5 @@
-export type UserRole = "super_admin" | "admin" | "manager" | "viewer";
-export type EmployeeStatus = "active" | "inactive" | "resigned";
+export type UserRole = "super_admin" | "admin" | "manager" | "viewer" | "employee";
+export type EmployeeStatus = "active" | "inactive" | "suspended" | "resigned";
 export type AttendanceStatus = "present" | "late" | "absent";
 export type SiteStatus = "active" | "inactive";
 
@@ -110,6 +110,8 @@ export interface SessionPayload {
   supportTenantId?: string; // Set when platform user explicitly enters a tenant in support mode
   allowedSiteId?: string;
   kioskId?: string;
+  jti?: string;
+  type?: "user" | "kiosk";
   iat?: number;
   exp?: number;
 }

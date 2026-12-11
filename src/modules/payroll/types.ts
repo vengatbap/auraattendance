@@ -47,9 +47,18 @@ export interface SalarySnapshot {
   fixedDeductions: Deduction[];
 }
 
+export interface EmployeePayrollSnapshot {
+  id: string;
+  name: string;
+  employeeCode: string;
+  department?: string | null;
+  designation?: string | null;
+}
+
 export interface PayrollCalculationContext {
   organizationId: string;
   employeeId: string;
+  employee?: EmployeePayrollSnapshot;
   periodStart: Date;
   periodEnd: Date;
   salary: SalarySnapshot;
@@ -68,6 +77,7 @@ export interface PayrollCalculationContext {
 
   // Final deterministic snapshot payload
   calculationSnapshot: {
+    employee?: EmployeePayrollSnapshot;
     salary: SalarySnapshot;
     attendance: AttendancePayrollSummary;
     leave: LeavePayrollSummary;
@@ -82,6 +92,7 @@ export interface PayrollCalculationContext {
       allowanceAmount: string;
       deductionAmount: string;
       unpaidAbsenceAmount: string;
+      totalDeductions: string;
       grossPay: string;
       netPay: string;
     };

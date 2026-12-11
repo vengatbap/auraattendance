@@ -34,6 +34,7 @@ interface AttendanceRow {
 export default function AttendanceAdjustmentsPage() {
   const [rows, setRows] = useState<AttendanceRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [attendanceLogId, setAttendanceLogId] = useState("");
   const [type, setType] = useState("check_in_time");
   const [checkInTime, setCheckInTime] = useState("");
@@ -42,22 +43,27 @@ export default function AttendanceAdjustmentsPage() {
   const [saving, setSaving] = useState(false);
 
   async function fetchRows() {
+    setError(null);
     try {
       const today = new Date().toISOString().split("T")[0];
       const res = await fetch(`/api/attendance?limit=100&date=${today}`);
-      if (!res.ok) throw new Error("Failed");
-      const body = await res.json();
-      setRows(body.data || body);
-    } catch {
-      toast.error("Failed to load attendance records");
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(body?.message || body?.error || "Failed to load attendance records");
+      setRows(Array.isArray(body?.data) ? body.data : Array.isArray(body) ? body : []);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to load attendance records";
+      setError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
   }
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    fetchRows();
+    const timer = setTimeout(() => {
+      void fetchRows();
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   async function submit() {
@@ -71,7 +77,7 @@ export default function AttendanceAdjustmentsPage() {
       const body: Record<string, string> = {
         attendanceLogId,
         type,
-        reason,
+        reason: reason.trim(),
       };
 
       if (checkInTime) body.checkInTime = new Date(checkInTime).toISOString();
@@ -84,16 +90,18 @@ export default function AttendanceAdjustmentsPage() {
         body: JSON.stringify(body),
       });
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to save adjustment");
+      const data = await res.json().catch(() => null);
+      if (!res.ok || data?.success === false) {
+        throw new Error(data?.message || data?.error || "Failed to save adjustment");
+      }
 
       toast.success("Adjustment saved");
       setReason("");
       setCheckInTime("");
       setCheckOutTime("");
       await fetchRows();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to save adjustment");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save adjustment");
     } finally {
       setSaving(false);
     }
@@ -112,9 +120,21 @@ export default function AttendanceAdjustmentsPage() {
           <CardDescription>All adjustments are written to audit logs.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          {error && (
+            <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-xs text-red-300 flex items-center justify-between">
+              <span>{error}</span>
+              <Button size="sm" variant="outline" onClick={() => void fetchRows()} className="h-7 border-red-500/40 bg-transparent text-red-200">
+                Retry
+              </Button>
+            </div>
+          )}
           {loading ? (
             <div className="flex justify-center py-8">
               <Loader className="h-6 w-6 animate-spin text-blue-600" />
+            </div>
+          ) : rows.length === 0 ? (
+            <div className="py-8 text-center text-sm text-slate-400">
+              No attendance records found for today to adjust.
             </div>
           ) : (
             <>

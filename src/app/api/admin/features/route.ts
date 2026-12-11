@@ -1,12 +1,16 @@
 import { NextRequest } from "next/server";
+import { z } from "zod";
 import { getSession } from "@/lib/auth";
-import { db } from "@/db";
-import { organizations } from "@/db/schema";
-import { eq, and } from "drizzle-orm";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
 import { isValidUuid, invalidUuidResponse, parseJsonBody, handleApiError } from "@/lib/api-helpers";
 import { AuditService } from "@/modules/audit/service/audit.service";
+import { organizationRepository } from "@/modules/platform/organizations/repository/organization.repository";
+
+const UpdateFeatureFlagsSchema = z.object({
+  organizationId: z.string().uuid(),
+  featureFlags: z.record(z.string().min(1).max(64), z.boolean()),
+});
 
 export async function GET(req: NextRequest) {
   try {
@@ -19,7 +23,6 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // RBAC Authorization check
     if (PermissionService.cannot(session, "platform.organizations.read")) {
       return createApiResponse({
         success: false,
@@ -42,11 +45,7 @@ export async function GET(req: NextRequest) {
       return invalidUuidResponse("organizationId");
     }
 
-    const [org] = await db
-      .select({ featureFlags: organizations.featureFlags })
-      .from(organizations)
-      .where(eq(organizations.id, orgId))
-      .limit(1);
+    const org = await organizationRepository.findById(orgId);
 
     if (!org) {
       return createApiResponse({
@@ -77,7 +76,6 @@ export async function PUT(req: NextRequest) {
       });
     }
 
-    // RBAC Authorization check
     if (PermissionService.cannot(session, "platform.features.update")) {
       return createApiResponse({
         success: false,
@@ -86,61 +84,21 @@ export async function PUT(req: NextRequest) {
       });
     }
 
-    const bodyResult = await parseJsonBody<{ organizationId?: string; featureFlags?: Record<string, boolean> }>(req);
+    const bodyResult = await parseJsonBody(req);
     if (bodyResult.error) return bodyResult.error;
-    const { organizationId, featureFlags } = bodyResult.data;
-
-    if (!organizationId || !featureFlags) {
+    const parsed = UpdateFeatureFlagsSchema.safeParse(bodyResult.data);
+    if (!parsed.success) {
       return createApiResponse({
         success: false,
-        message: "Organization ID and feature flags are required",
+        message: "Validation failed",
+        errors: parsed.error.issues,
         status: 400,
       });
     }
-    if (!isValidUuid(organizationId)) {
-      return invalidUuidResponse("organizationId");
-    }
 
-    // Fetch original tenant to support optimistic locking
-    const [originalOrg] = await db
-      .select()
-      .from(organizations)
-      .where(eq(organizations.id, organizationId))
-      .limit(1);
+    const { organizationId, featureFlags } = parsed.data;
 
-    if (!originalOrg) {
-      return createApiResponse({
-        success: false,
-        message: "Organization not found",
-        status: 404,
-      });
-    }
-
-    const currentVersion = originalOrg.version ?? 1;
-
-    const [updated] = await db
-      .update(organizations)
-      .set({
-        featureFlags,
-        updatedAt: new Date(),
-        version: currentVersion + 1,
-      })
-      .where(
-        and(
-          eq(organizations.id, organizationId),
-          eq(organizations.version, currentVersion)
-        )
-      )
-      .returning();
-
-    if (!updated) {
-      return createApiResponse({
-        success: false,
-        message: "Concurrent update detected. The organization features have been modified by another process. Please reload and try again.",
-        errors: { code: "CONCURRENCY_CONFLICT" },
-        status: 409,
-      });
-    }
+    const updated = await organizationRepository.update(organizationId, { featureFlags });
 
     await AuditService.log({
       organizationId,

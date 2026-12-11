@@ -1,13 +1,13 @@
 import { describe, it } from "vitest";
+import { canRunDbTests } from "@/db/test-guard";
 import { db } from "@/db";
 import { organizations, employees, users, leaveTypes, leaveBalances, leaveRequests } from "@/db/schema";
-import { eq, and } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { LeaveService } from "../service/leave.service";
 import { LeaveBalanceRepository } from "../repository/leave-balance.repository";
 import { AppError } from "@/lib/errors";
-import { LeaveTypeRepository } from "../repository/leave-type.repository";
 
-describe("Leave Engine Automated Suite", () => {
+describe.skipIf(!canRunDbTests)("Leave Engine Automated Suite", () => {
   it("runs all leave service assertions", async () => {
     await runTests();
   }, 120000);

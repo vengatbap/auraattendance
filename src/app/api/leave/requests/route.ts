@@ -1,12 +1,11 @@
 import { NextRequest } from "next/server";
 import { getSession, getTenantId } from "@/lib/auth";
 import { LeaveService } from "@/modules/leave/service/leave.service";
-import { LeaveRequestRepository } from "@/modules/leave/repository/leave-request.repository";
 import { logger } from "@/lib/logger";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
+import { handleApiError, invalidUuidResponse, isValidUuid, parseJsonBody } from "@/lib/api-helpers";
 import { z } from "zod";
-import { AppError } from "@/lib/errors";
 
 const createLeaveRequestSchema = z.object({
   employeeId: z.string().uuid(),
@@ -33,12 +32,19 @@ export async function GET(req: NextRequest) {
 
       const { searchParams } = new URL(req.url);
       const employeeId = searchParams.get("employeeId") || undefined;
+      if (employeeId && !isValidUuid(employeeId)) {
+        return invalidUuidResponse("employeeId");
+      }
+
       const status = searchParams.get("status") || undefined;
       const startDate = searchParams.get("startDate") || undefined;
       const endDate = searchParams.get("endDate") || undefined;
 
-      const requests = await LeaveRequestRepository.list(orgId, {
-        employeeId, status, startDate, endDate
+      const requests = await LeaveService.listRequests(orgId, {
+        employeeId,
+        status,
+        startDate,
+        endDate,
       });
 
       return createApiResponse({
@@ -47,13 +53,7 @@ export async function GET(req: NextRequest) {
         data: requests,
       });
     } catch (err: unknown) {
-      logger.error("Failed to list leave requests", err);
-      return createApiResponse({
-        success: false,
-        message: (err as Error).message || "Failed to retrieve leave requests",
-        status: err instanceof AppError ? err.statusCode : 500,
-        errors: { code: err instanceof AppError ? err.code : "INTERNAL_SERVER_ERROR" },
-      });
+      return handleApiError(err, "Failed to retrieve leave requests", "GET /api/leave/requests");
     }
   });
 }
@@ -67,12 +67,17 @@ export async function POST(req: NextRequest) {
         return createApiResponse({ success: false, message: "Unauthorized", status: 401 });
       }
 
-      if (PermissionService.cannot(session, "leave.submit") && PermissionService.cannot(session, "leave.create")) {
+      if (
+        PermissionService.cannot(session, "leave.submit") &&
+        PermissionService.cannot(session, "leave.create")
+      ) {
         return createApiResponse({ success: false, message: "Forbidden", status: 403 });
       }
 
-      const body = await req.json();
-      const parsed = createLeaveRequestSchema.parse(body);
+      const bodyResult = await parseJsonBody(req);
+      if (bodyResult.error) return bodyResult.error;
+
+      const parsed = createLeaveRequestSchema.parse(bodyResult.data);
 
       const request = await LeaveService.submitRequest(
         orgId,
@@ -90,16 +95,10 @@ export async function POST(req: NextRequest) {
         success: true,
         message: "Leave request submitted successfully",
         data: request,
+        status: 201,
       });
     } catch (err: unknown) {
-      logger.error("Failed to submit leave request", err);
-      return createApiResponse({
-        success: false,
-        message: (err as Error).message || "Failed to submit leave request",
-        status: err instanceof z.ZodError ? 400 : (err instanceof AppError ? err.statusCode : 500),
-        errors: { code: err instanceof AppError ? err.code : "INTERNAL_SERVER_ERROR" },
-      });
+      return handleApiError(err, "Failed to submit leave request", "POST /api/leave/requests");
     }
   });
 }
-

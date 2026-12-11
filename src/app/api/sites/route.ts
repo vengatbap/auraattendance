@@ -1,48 +1,24 @@
 import { getSession, getTenantId } from "@/lib/auth";
 import { siteService } from "@/modules/sites/service/site.service";
 import { logger } from "@/lib/logger";
-import { db } from "@/db";
-import { organizations } from "@/db/schema";
-import { eq } from "drizzle-orm";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
+import { handleApiError, parseJsonBody } from "@/lib/api-helpers";
 
-export async function GET(req: Request) {
+export async function GET() {
   return logger.track("GET /api/sites", async () => {
     try {
       const session = await getSession();
-      const { searchParams } = new URL(req.url);
-      const orgSlug = searchParams.get("org");
-      const paramOrgId = searchParams.get("organizationId");
-
-      let organizationId = getTenantId(session);
-
-      // Allow public request (e.g. from kiosk) ONLY if a valid organization slug/id context is provided
-      if (!organizationId) {
-        if (orgSlug) {
-          const [org] = await db
-            .select()
-            .from(organizations)
-            .where(eq(organizations.slug, orgSlug))
-            .limit(1);
-          if (org) {
-            organizationId = org.id;
-          }
-        } else if (paramOrgId) {
-          organizationId = paramOrgId;
-        }
-      }
-
-      if (!organizationId) {
+      const organizationId = getTenantId(session);
+      if (!session || !organizationId) {
         return createApiResponse({
           success: false,
-          message: "Organization identifier is required.",
-          status: 400,
+          message: "Unauthorized",
+          status: 401,
         });
       }
 
-      // If they have a session, enforce active permission checks
-      if (session && PermissionService.cannot(session, "site.read")) {
+      if (PermissionService.cannot(session, "site.read")) {
         return createApiResponse({
           success: false,
           message: "Forbidden: insufficient permissions",
@@ -57,13 +33,7 @@ export async function GET(req: Request) {
         data: list,
       });
     } catch (err: unknown) {
-      const error = err as Error;
-      logger.error("Failed to list sites", error);
-      return createApiResponse({
-        success: false,
-        message: error.message || "Failed to retrieve sites",
-        status: 500,
-      });
+      return handleApiError(err, "Failed to retrieve sites", "GET /api/sites");
     }
   });
 }
@@ -89,22 +59,18 @@ export async function POST(req: Request) {
         });
       }
 
-      const body = await req.json();
-      const site = await siteService.create(orgId, body, session.userId);
+      const bodyResult = await parseJsonBody(req);
+      if (bodyResult.error) return bodyResult.error;
+      const site = await siteService.create(orgId, bodyResult.data, session.userId);
 
       return createApiResponse({
         success: true,
         message: "Site created successfully",
         data: site,
+        status: 201,
       });
     } catch (err: unknown) {
-      const error = err as Error;
-      logger.error("Failed to create site", error);
-      return createApiResponse({
-        success: false,
-        message: error.message || "Failed to create site",
-        status: 400,
-      });
+      return handleApiError(err, "Failed to create site", "POST /api/sites");
     }
   });
 }

@@ -7,8 +7,29 @@ import {
 import { EmployeeDTO, mapToEmployeeDTO } from "../types";
 import { AuditService } from "@/modules/audit/service/audit.service";
 import { logger } from "@/lib/logger";
+import { siteRepository } from "@/modules/sites/repository/site.repository";
+import { departmentRepository } from "@/modules/departments/repository/department.repository";
 
 export class EmployeeService {
+  private async validateTenantReferences(
+    organizationId: string,
+    siteId?: string | null,
+    departmentId?: string | null
+  ) {
+    if (siteId) {
+      const site = await siteRepository.findById(siteId, organizationId);
+      if (!site) {
+        throw new ValidationError("Selected site does not belong to this organization");
+      }
+    }
+    if (departmentId) {
+      const dept = await departmentRepository.findById(departmentId, organizationId);
+      if (!dept) {
+        throw new ValidationError("Selected department does not belong to this organization");
+      }
+    }
+  }
+
   async create(
     organizationId: string,
     body: unknown,
@@ -21,8 +42,8 @@ export class EmployeeService {
       }
 
       const input = parsed.data;
+      await this.validateTenantReferences(organizationId, input.siteId, input.departmentId);
 
-      // Check duplicate code, governmentId or email
       const existing = await employeeRepository.findDuplicate(
         organizationId,
         input.employeeCode,
@@ -38,7 +59,6 @@ export class EmployeeService {
 
       const entity = await employeeRepository.create(organizationId, input);
 
-      // Audit Log
       await AuditService.log({
         organizationId,
         userId: operatorUserId,
@@ -52,20 +72,26 @@ export class EmployeeService {
     });
   }
 
-  async getById(id: string, organizationId: string): Promise<EmployeeDTO> {
+  async getById(id: string, organizationId: string): Promise<EmployeeDTO & { hasPin?: boolean }> {
     return logger.track("employeeService.getById", async () => {
       const entity = await employeeRepository.findById(id, organizationId);
       if (!entity) {
         throw new NotFoundError("Employee not found");
       }
-      return mapToEmployeeDTO(entity);
+      return {
+        ...mapToEmployeeDTO(entity),
+        hasPin: entity.hasPin,
+      };
     });
   }
 
-  async list(organizationId: string): Promise<EmployeeDTO[]> {
+  async list(organizationId: string): Promise<(EmployeeDTO & { hasPin?: boolean })[]> {
     return logger.track("employeeService.list", async () => {
       const list = await employeeRepository.list(organizationId);
-      return list.map(mapToEmployeeDTO);
+      return list.map((e) => ({
+        ...mapToEmployeeDTO(e),
+        hasPin: e.hasPin,
+      }));
     });
   }
 
@@ -83,13 +109,13 @@ export class EmployeeService {
 
       const input = parsed.data;
 
-      // Fetch existing employee
       const employee = await employeeRepository.findById(id, organizationId);
       if (!employee) {
         throw new NotFoundError("Employee not found");
       }
 
-      // If updating code/governmentId/email, verify they don't clash with another employee
+      await this.validateTenantReferences(organizationId, input.siteId, input.departmentId);
+
       const checkCode = input.employeeCode || employee.employeeCode;
       const checkGovId = input.governmentId || employee.governmentId;
       const checkEmail = input.email !== undefined ? input.email : employee.email;
@@ -109,14 +135,21 @@ export class EmployeeService {
 
       const updated = await employeeRepository.update(id, organizationId, input);
 
-      // Audit Log
       await AuditService.log({
         organizationId,
         userId: operatorUserId,
         action: "update",
         entity: "employee",
         entityId: id,
-        details: { changes: input },
+        details: {
+          before: {
+            status: employee.status,
+            isActive: employee.isActive,
+            siteId: employee.siteId,
+            departmentId: employee.departmentId,
+          },
+          changes: input,
+        },
       });
 
       return mapToEmployeeDTO(updated);
@@ -132,14 +165,13 @@ export class EmployeeService {
 
       await employeeRepository.delete(id, organizationId);
 
-      // Audit Log
       await AuditService.log({
         organizationId,
         userId: operatorUserId,
         action: "delete",
         entity: "employee",
         entityId: id,
-        details: { employeeCode: employee.employeeCode, name: employee.name },
+        details: { employeeCode: employee.employeeCode, name: employee.name, biometricsRevoked: true },
       });
     });
   }

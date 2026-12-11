@@ -1,32 +1,18 @@
 import { NextRequest } from "next/server";
 import { getSession, getTenantId } from "@/lib/auth";
-import { db } from "@/db";
-import { users } from "@/db/schema";
 import bcrypt from "bcryptjs";
-import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { PermissionService } from "@/lib/rbac";
 import { AuditService } from "@/modules/audit/service/audit.service";
 import { createApiResponse } from "@/lib/api-response";
 import { isValidUuid, invalidUuidResponse, parseJsonBody, handleApiError } from "@/lib/api-helpers";
+import { authRepository } from "@/modules/auth/repository/auth.repository";
 
 const UpdateAdminSchema = z.object({
-  name: z.string().min(2).optional(),
-  password: z.string().min(8).optional(),
+  name: z.string().trim().min(2).max(255).optional(),
+  password: z.string().min(8).max(128).optional(),
   role: z.enum(["admin", "manager", "viewer"]).optional(),
 });
-
-const safeUserColumns = {
-  id: users.id,
-  organizationId: users.organizationId,
-  email: users.email,
-  name: users.name,
-  role: users.role,
-  isPlatformUser: users.isPlatformUser,
-  createdAt: users.createdAt,
-  updatedAt: users.updatedAt,
-  version: users.version,
-};
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -52,7 +38,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     if (!isValidUuid(id)) {
       return invalidUuidResponse("admin id");
     }
-    const [targetUser] = await db.select(safeUserColumns).from(users).where(eq(users.id, id)).limit(1);
+    const targetUser = await authRepository.findSafeUserById(id);
     if (!targetUser) {
       return createApiResponse({
         success: false,
@@ -61,7 +47,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       });
     }
 
-    if (!session.isPlatformUser && targetUser.organizationId !== tenantId) {
+    if (tenantId && targetUser.organizationId !== tenantId) {
       return createApiResponse({
         success: false,
         message: "Forbidden: Cross-tenant access denied",
@@ -103,7 +89,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     if (!isValidUuid(id)) {
       return invalidUuidResponse("admin id");
     }
-    const [targetUser] = await db.select(safeUserColumns).from(users).where(eq(users.id, id)).limit(1);
+    const targetUser = await authRepository.findSafeUserById(id);
 
     if (!targetUser) {
       return createApiResponse({
@@ -113,7 +99,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       });
     }
 
-    if (!session.isPlatformUser && targetUser.organizationId !== tenantId) {
+    if (tenantId && targetUser.organizationId !== tenantId) {
       return createApiResponse({
         success: false,
         message: "Forbidden: Cross-tenant access denied",
@@ -145,30 +131,19 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     const { name, password, role } = result.data;
     const currentVersion = targetUser.version ?? 1;
 
-    const updateData: Partial<typeof users.$inferInsert> = {
-      updatedAt: new Date(),
-      version: currentVersion + 1,
-    };
-
+    const updateData: { name?: string; role?: "admin" | "manager" | "viewer"; passwordHash?: string } = {};
     if (name) updateData.name = name;
     if (role) updateData.role = role;
     if (password) {
       updateData.passwordHash = await bcrypt.hash(password, 12);
     }
 
-    const [updated] = await db
-      .update(users)
-      .set(updateData)
-      .where(and(eq(users.id, id), eq(users.version, currentVersion)))
-      .returning(safeUserColumns);
-
-    if (!updated) {
-      return createApiResponse({
-        success: false,
-        message: "Concurrent update detected. User record has been modified by another process. Please reload and try again.",
-        status: 409,
-      });
-    }
+    const updated = await authRepository.updateSafeAdminUser(
+      id,
+      currentVersion,
+      updateData,
+      Boolean(password || role)
+    );
 
     await AuditService.log({
       organizationId: targetUser.organizationId ?? tenantId,
@@ -213,7 +188,15 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
     if (!isValidUuid(id)) {
       return invalidUuidResponse("admin id");
     }
-    const [targetUser] = await db.select(safeUserColumns).from(users).where(eq(users.id, id)).limit(1);
+    if (id === session.userId) {
+      return createApiResponse({
+        success: false,
+        message: "You cannot archive your own active administrator account",
+        status: 400,
+      });
+    }
+
+    const targetUser = await authRepository.findSafeUserById(id);
 
     if (!targetUser) {
       return createApiResponse({
@@ -223,7 +206,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
       });
     }
 
-    if (!session.isPlatformUser && targetUser.organizationId !== tenantId) {
+    if (tenantId && targetUser.organizationId !== tenantId) {
       return createApiResponse({
         success: false,
         message: "Forbidden: Cross-tenant access denied",
@@ -239,14 +222,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
       });
     }
 
-    await db
-      .update(users)
-      .set({
-        deletedAt: new Date(),
-        updatedAt: new Date(),
-        version: (targetUser.version ?? 1) + 1,
-      })
-      .where(eq(users.id, id));
+    await authRepository.archiveAdminUser(id, targetUser.version ?? 1);
 
     await AuditService.log({
       organizationId: targetUser.organizationId ?? tenantId,

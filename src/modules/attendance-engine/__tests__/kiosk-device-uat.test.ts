@@ -1,13 +1,21 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { canRunDbTests } from "@/db/test-guard";
 import { AuthenticationService } from "../authentication/authentication.service";
 import { AttendanceEngine } from "../engine/attendance-engine";
 import { db } from "@/db";
-import { organizations, employees, sites, attendanceCredentials } from "@/db/schema";
+import {
+  organizations,
+  employees,
+  sites,
+  attendanceCredentials,
+  attendanceEvents,
+  attendanceLogs,
+} from "@/db/schema";
 import bcrypt from "bcryptjs";
 import { eq, and } from "drizzle-orm";
 import { PunchInput, TrustedAttendanceContext } from "../types";
 
-describe("📱 Step 2: Kiosk & Device UAT Matrix", () => {
+describe.skipIf(!canRunDbTests)("📱 Step 2: Kiosk & Device UAT Matrix", () => {
   let orgId: string;
   let siteId: string;
   let employeeId: string;
@@ -298,5 +306,15 @@ describe("📱 Step 2: Kiosk & Device UAT Matrix", () => {
       expect(second.success).toBe(first.success);
       expect(second.action).toBe(first.action);
     }, 60000);
+  });
+
+  afterAll(async () => {
+    if (!orgId) return;
+    await db.delete(attendanceEvents).where(eq(attendanceEvents.organizationId, orgId));
+    await db.delete(attendanceLogs).where(eq(attendanceLogs.organizationId, orgId));
+    await db.delete(attendanceCredentials).where(eq(attendanceCredentials.organizationId, orgId));
+    await db.delete(employees).where(eq(employees.organizationId, orgId));
+    await db.delete(sites).where(eq(sites.organizationId, orgId));
+    await db.delete(organizations).where(eq(organizations.id, orgId));
   });
 });

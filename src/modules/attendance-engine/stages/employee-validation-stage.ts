@@ -12,7 +12,10 @@ export class EmployeeValidationStage implements PunchStage {
     if (context.input.employeeId) {
       employee = await AttendanceEngineRepository.findEmployeeById(orgId, context.input.employeeId);
     } else if (context.input.employeeCode) {
-      employee = await AttendanceEngineRepository.findEmployeeByCode(orgId, context.input.employeeCode);
+      employee = await AttendanceEngineRepository.findEmployeeByCode(
+        orgId,
+        context.input.employeeCode
+      );
     }
 
     if (!employee) {
@@ -22,7 +25,6 @@ export class EmployeeValidationStage implements PunchStage {
       return;
     }
 
-    // Verify tenant ownership
     if (employee.organizationId !== orgId) {
       context.outcome = "REJECTED";
       context.resolvedPunchType = undefined;
@@ -30,11 +32,11 @@ export class EmployeeValidationStage implements PunchStage {
       return;
     }
 
-    // Verify employee status is active
-    if (employee.status !== "active") {
+    // Check BOTH status and isActive so disabled/inactive/resigned staff cannot punch
+    if (employee.status !== "active" || employee.isActive === false) {
       context.outcome = "REJECTED";
       context.resolvedPunchType = undefined;
-      context.warnings.push(`Employee status is invalid: ${employee.status}`);
+      context.warnings.push(`Employee account is not active (status: ${employee.status})`);
       return;
     }
 

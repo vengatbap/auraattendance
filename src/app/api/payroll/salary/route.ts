@@ -1,29 +1,50 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
-import { createApiResponse } from "@/lib/api-response";
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { requireActiveTenantContext } from "@/lib/auth";
 import { PermissionService } from "@/modules/permissions/service/permission.service";
 import { SalaryService } from "@/modules/payroll/services/salary.service";
 import { salarySettingInsertSchema } from "@/modules/payroll/validators";
-import { AppError } from "@/lib/errors";
+import { createApiResponse } from "@/lib/api-response";
+import { handleApiError, parseJsonBody } from "@/lib/api-helpers";
+
+export async function GET() {
+  try {
+    const user = await requireActiveTenantContext();
+    if (PermissionService.cannot(user, "payroll.salary.read")) {
+      return createApiResponse({
+        success: false,
+        message: "Forbidden",
+        status: 403,
+        errors: { code: "FORBIDDEN" },
+      });
+    }
+
+    const salaries = await SalaryService.listSalaries(user.organizationId);
+    return createApiResponse({
+      success: true,
+      message: "Salary profiles retrieved successfully",
+      data: salaries,
+    });
+  } catch (error: unknown) {
+    return handleApiError(error, "Failed to retrieve salary profiles", "GET /api/payroll/salary");
+  }
+}
 
 export async function POST(req: NextRequest) {
   try {
     const user = await requireActiveTenantContext();
-    if (PermissionService.cannot(user, "payroll.settings")) {
-      return createApiResponse({ success: false, message: "Forbidden", status: 403, errors: { code: "FORBIDDEN" } });
+    if (PermissionService.cannot(user, "payroll.salary.update")) {
+      return createApiResponse({
+        success: false,
+        message: "Forbidden",
+        status: 403,
+        errors: { code: "FORBIDDEN" },
+      });
     }
 
-    const body = await req.json();
-    const result = salarySettingInsertSchema.safeParse(body);
+    const bodyResult = await parseJsonBody(req);
+    if (bodyResult.error) return bodyResult.error;
+    const data = salarySettingInsertSchema.parse(bodyResult.data);
 
-    if (!result.success) {
-      return NextResponse.json({
-        error: { code: "VALIDATION_ERROR", message: "Invalid payload", details: result.error }
-      }, { status: 400 });
-    }
-
-    const data = result.data;
     const salary = await SalaryService.configureSalary(
       user.organizationId,
       data.employeeId,
@@ -31,13 +52,13 @@ export async function POST(req: NextRequest) {
       data
     );
 
-    return createApiResponse({ success: true, message: "Success", data: salary });
+    return createApiResponse({
+      success: true,
+      message: "Salary configured successfully",
+      data: salary,
+      status: 201,
+    });
   } catch (error: unknown) {
-    console.error("Salary configure error:", error);
-    if (error instanceof AppError) {
-      return NextResponse.json({ error: { code: (error as any).code, message: (error as any).message } }, { status: (error as any).statusCode });
-    }
-    return createApiResponse({ success: false, message: "Internal server error", status: 500, errors: { code: "INTERNAL_ERROR" } });
+    return handleApiError(error, "Failed to configure salary", "POST /api/payroll/salary");
   }
 }
-

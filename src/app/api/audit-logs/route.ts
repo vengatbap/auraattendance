@@ -1,10 +1,9 @@
 import { NextRequest } from "next/server";
-import { db } from "@/db";
-import { auditLogs } from "@/db/schema";
-import { desc, eq } from "drizzle-orm";
 import { getSession, getTenantId } from "@/lib/auth";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
+import { handleApiError } from "@/lib/api-helpers";
+import { AuditService } from "@/modules/audit/service/audit.service";
 
 export async function GET(req: NextRequest) {
   try {
@@ -18,7 +17,6 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // RBAC Authorization check
     if (PermissionService.cannot(session, "user.read")) {
       return createApiResponse({
         success: false,
@@ -27,16 +25,12 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const limit = parseInt(req.nextUrl.searchParams.get("limit") || "100");
-    const offset = parseInt(req.nextUrl.searchParams.get("offset") || "0");
+    const rawLimit = Number.parseInt(req.nextUrl.searchParams.get("limit") || "100", 10);
+    const rawOffset = Number.parseInt(req.nextUrl.searchParams.get("offset") || "0", 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 200) : 100;
+    const offset = Number.isFinite(rawOffset) ? Math.max(rawOffset, 0) : 0;
 
-    const logs = await db
-      .select()
-      .from(auditLogs)
-      .where(eq(auditLogs.organizationId, tenantId))
-      .orderBy(desc(auditLogs.createdAt))
-      .limit(limit)
-      .offset(offset);
+    const logs = await AuditService.listByOrganization(tenantId, limit, offset);
 
     return createApiResponse({
       success: true,
@@ -44,11 +38,6 @@ export async function GET(req: NextRequest) {
       data: logs,
     });
   } catch (error) {
-    console.error("Failed to fetch audit logs:", error);
-    return createApiResponse({
-      success: false,
-      message: "Failed to fetch audit logs",
-      status: 500,
-    });
+    return handleApiError(error, "Failed to fetch audit logs", "GET /api/audit-logs");
   }
 }

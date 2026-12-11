@@ -1,17 +1,21 @@
-import { db } from "@/db";
+import { db, type DbClient } from "@/db";
 import { payrollPeriods } from "@/db/schema";
-import { eq, and } from "drizzle-orm";
+import { eq, and, lte, gte, ne, isNull, desc } from "drizzle-orm";
 import { PayrollPeriodStatus } from "../types";
 
 export class PayrollPeriodRepository {
-  static async create(data: {
-    organizationId: string;
-    name: string;
-    periodStart: string;
-    periodEnd: string;
-    createdBy: string;
-  }) {
-    const [period] = await db.insert(payrollPeriods)
+  static async create(
+    data: {
+      organizationId: string;
+      name: string;
+      periodStart: string;
+      periodEnd: string;
+      createdBy: string;
+    },
+    dbClient: DbClient = db
+  ) {
+    const [period] = await dbClient
+      .insert(payrollPeriods)
       .values({
         organizationId: data.organizationId,
         name: data.name,
@@ -24,12 +28,42 @@ export class PayrollPeriodRepository {
     return period;
   }
 
-  static async findById(id: string, organizationId: string) {
-    return await db.query.payrollPeriods.findFirst({
+  static async findById(id: string, organizationId: string, dbClient: DbClient = db) {
+    return await dbClient.query.payrollPeriods.findFirst({
       where: and(
         eq(payrollPeriods.id, id),
-        eq(payrollPeriods.organizationId, organizationId)
+        eq(payrollPeriods.organizationId, organizationId),
+        isNull(payrollPeriods.deletedAt)
       ),
+    });
+  }
+
+  static async findOverlapping(organizationId: string, periodStart: string, periodEnd: string) {
+    return await db
+      .select()
+      .from(payrollPeriods)
+      .where(
+        and(
+          eq(payrollPeriods.organizationId, organizationId),
+          isNull(payrollPeriods.deletedAt),
+          ne(payrollPeriods.status, "CANCELLED"),
+          lte(payrollPeriods.periodStart, periodEnd),
+          gte(payrollPeriods.periodEnd, periodStart)
+        )
+      )
+      .limit(1);
+  }
+
+  static async listWithRuns(organizationId: string) {
+    return await db.query.payrollPeriods.findMany({
+      where: and(
+        eq(payrollPeriods.organizationId, organizationId),
+        isNull(payrollPeriods.deletedAt)
+      ),
+      orderBy: [desc(payrollPeriods.periodStart)],
+      with: {
+        runs: true,
+      },
     });
   }
 
@@ -38,12 +72,14 @@ export class PayrollPeriodRepository {
     organizationId: string,
     version: number,
     status: PayrollPeriodStatus,
-    updatedBy: string
+    updatedBy: string,
+    dbClient: DbClient = db
   ) {
     const updates: Partial<typeof payrollPeriods.$inferInsert> = {
       status,
       updatedBy,
       version: version + 1,
+      updatedAt: new Date(),
     };
 
     if (status === "CALCULATING") updates.calculatedAt = new Date();
@@ -51,7 +87,8 @@ export class PayrollPeriodRepository {
     if (status === "PAID") updates.paidAt = new Date();
     if (status === "LOCKED") updates.lockedAt = new Date();
 
-    const [updated] = await db.update(payrollPeriods)
+    const [updated] = await dbClient
+      .update(payrollPeriods)
       .set(updates)
       .where(
         and(

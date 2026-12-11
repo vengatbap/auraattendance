@@ -4,9 +4,10 @@ import { siteService } from "@/modules/sites/service/site.service";
 import { logger } from "@/lib/logger";
 import { PermissionService } from "@/lib/rbac";
 import { createApiResponse } from "@/lib/api-response";
+import { isValidUuid, invalidUuidResponse, parseJsonBody, handleApiError } from "@/lib/api-helpers";
 
 export async function GET(
-  req: NextRequest,
+  _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
@@ -30,6 +31,8 @@ export async function GET(
         });
       }
 
+      if (!isValidUuid(id)) return invalidUuidResponse("site id");
+
       const site = await siteService.getById(id, tenantId);
 
       return createApiResponse({
@@ -38,13 +41,7 @@ export async function GET(
         data: site,
       });
     } catch (err: unknown) {
-      const error = err as Error;
-      logger.error(`Failed to get site ${id}`, error);
-      return createApiResponse({
-        success: false,
-        message: error.message || "Failed to retrieve site",
-        status: 404,
-      });
+      return handleApiError(err, "Failed to retrieve site", `GET /api/sites/${id}`);
     }
   });
 }
@@ -74,8 +71,11 @@ export async function PUT(
         });
       }
 
-      const body = await req.json();
-      const updated = await siteService.update(id, tenantId, body, session.userId);
+      if (!isValidUuid(id)) return invalidUuidResponse("site id");
+
+      const bodyResult = await parseJsonBody(req);
+      if (bodyResult.error) return bodyResult.error;
+      const updated = await siteService.update(id, tenantId, bodyResult.data, session.userId);
 
       return createApiResponse({
         success: true,
@@ -83,19 +83,13 @@ export async function PUT(
         data: updated,
       });
     } catch (err: unknown) {
-      const error = err as Error;
-      logger.error(`Failed to update site ${id}`, error);
-      return createApiResponse({
-        success: false,
-        message: error.message || "Failed to update site",
-        status: 400,
-      });
+      return handleApiError(err, "Failed to update site", `PUT /api/sites/${id}`);
     }
   });
 }
 
 export async function DELETE(
-  req: NextRequest,
+  _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
@@ -119,6 +113,8 @@ export async function DELETE(
         });
       }
 
+      if (!isValidUuid(id)) return invalidUuidResponse("site id");
+
       await siteService.delete(id, tenantId, session.userId);
 
       return createApiResponse({
@@ -126,13 +122,7 @@ export async function DELETE(
         message: "Site deleted successfully",
       });
     } catch (err: unknown) {
-      const error = err as Error;
-      logger.error(`Failed to delete site ${id}`, error);
-      return createApiResponse({
-        success: false,
-        message: error.message || "Failed to delete site",
-        status: 400,
-      });
+      return handleApiError(err, "Failed to delete site", `DELETE /api/sites/${id}`);
     }
   });
 }

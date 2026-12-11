@@ -61,8 +61,10 @@ export default function OnboardingPage() {
           router.push("/login");
           return;
         }
-        const user = (await res.json()) as { name: string; email: string };
-        setBranding((b) => ({ ...b, companyName: user.name + "'s Org" }));
+        const json = await res.json();
+        const user = (json?.data?.user ?? json?.user ?? json) as { name?: string; email?: string };
+        const displayName = user?.name?.trim() || "My";
+        setBranding((b) => ({ ...b, companyName: `${displayName}'s Organization` }));
       } catch {
         router.push("/login");
       }
@@ -114,6 +116,14 @@ export default function OnboardingPage() {
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      toast.error("Please select a valid image file (PNG, JPG, WebP)");
+      return;
+    }
+    if (file.size > 512 * 1024) {
+      toast.error("Logo file size must be 512 KB or smaller");
+      return;
+    }
     const reader = new FileReader();
     reader.onloadend = () => {
       setBranding((b) => ({ ...b, logo: reader.result as string }));
@@ -122,6 +132,10 @@ export default function OnboardingPage() {
   };
 
   const handleOnboardingSubmit = async () => {
+    if (!employee.name.trim() || !employee.employeeCode.trim() || !employee.governmentId.trim()) {
+      toast.error("Employee Name, Code, and Government ID are required");
+      return;
+    }
     setLoading(true);
     try {
       // 1. Update Organization Settings
@@ -138,7 +152,10 @@ export default function OnboardingPage() {
           isOnboarded: true,
         }),
       });
-      if (!orgRes.ok) throw new Error("Failed to update organization settings");
+      if (!orgRes.ok) {
+        const err = await orgRes.json().catch(() => null);
+        throw new Error(err?.message || err?.error || "Failed to update organization settings");
+      }
 
       // 2. Create First Site
       const siteRes = await fetch("/api/sites", {
@@ -152,8 +169,10 @@ export default function OnboardingPage() {
           status: "active",
         }),
       });
-      if (!siteRes.ok) throw new Error("Failed to save first site location");
-      const siteResult = await siteRes.json();
+      const siteResult = await siteRes.json().catch(() => null);
+      if (!siteRes.ok || !siteResult?.success) {
+        throw new Error(siteResult?.message || siteResult?.error || "Failed to save first site location");
+      }
       const savedSite = siteResult.data;
 
       // 3. Create First Employee
@@ -161,33 +180,34 @@ export default function OnboardingPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: employee.name,
-          employeeCode: employee.employeeCode,
-          governmentId: employee.governmentId,
-          designation: employee.designation || "Initial Setup Profile",
-          department: employee.department || "Operations",
+          name: employee.name.trim(),
+          employeeCode: employee.employeeCode.trim(),
+          governmentId: employee.governmentId.trim(),
+          designation: employee.designation.trim() || "Initial Setup Profile",
           siteId: savedSite.id,
           status: "active",
         }),
       });
-      if (!empRes.ok) throw new Error("Failed to enroll first employee record");
-      const empResult = await empRes.json();
+      const empResult = await empRes.json().catch(() => null);
+      if (!empRes.ok || !empResult?.success) {
+        throw new Error(empResult?.message || empResult?.error || "Failed to enroll first employee record");
+      }
       const savedEmployee = empResult.data;
 
       toast.success("Onboarding configurations saved!");
-      
+
       // Redirect straight to Face Enrollment for the newly created employee
       router.push(`/dashboard/employees/${savedEmployee.id}/face`);
     } catch (err: unknown) {
-      const errMsg = err instanceof Error ? (err as Error).message : "An error occurred during onboarding setup";
+      const errMsg = err instanceof Error ? err.message : "An error occurred during onboarding setup";
       toast.error(errMsg);
     } finally {
       setLoading(false);
     }
   };
 
-  const stepsLength = 5;
-  const progressPercent = (step / stepsLength) * 100;
+  const stepsLength = 4;
+  const progressPercent = Math.min(100, (step / stepsLength) * 100);
 
   return (
     <div className="min-h-screen bg-[#030712] text-slate-100 flex flex-col justify-center items-center p-4 font-sans relative overflow-hidden">
@@ -315,7 +335,11 @@ export default function OnboardingPage() {
                   <option value="UTC">Coordinated Universal Time (UTC)</option>
                   <option value="Asia/Bahrain">Manama, Bahrain (GMT+3)</option>
                   <option value="Asia/Riyadh">Riyadh, Saudi Arabia (GMT+3)</option>
+                  <option value="Asia/Qatar">Doha, Qatar (GMT+3)</option>
+                  <option value="Asia/Kuwait">Kuwait City, Kuwait (GMT+3)</option>
                   <option value="Asia/Dubai">Dubai, UAE (GMT+4)</option>
+                  <option value="Asia/Muscat">Muscat, Oman (GMT+4)</option>
+                  <option value="Asia/Kolkata">Chennai / Bengaluru / Kochi, India (IST GMT+5:30)</option>
                   <option value="Europe/London">London, UK (GMT+0/1)</option>
                   <option value="America/New_York">New York, USA (GMT-5/4)</option>
                 </select>

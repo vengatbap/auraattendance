@@ -4,6 +4,7 @@ import { SESSION_COOKIE_NAME } from "@/constants";
 import type { SessionPayload, UserRole } from "@/types";
 import type { JWTPayload } from "jose";
 import { AppError } from "@/lib/errors";
+import { hashToken } from "@/lib/crypto";
 
 const DEV_FALLBACK_SECRET = "dev-only-insecure-jwt-secret-change-before-production";
 
@@ -21,12 +22,19 @@ function getJwtSecretKey(): Uint8Array {
   return new TextEncoder().encode(secret);
 }
 
-export async function encrypt(payload: SessionPayload) {
+export async function encrypt(payload: SessionPayload, expiresIn: string = "24h") {
   return await new SignJWT(payload as unknown as JWTPayload)
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
-    .setExpirationTime("24h")
+    .setExpirationTime(expiresIn)
     .sign(getJwtSecretKey());
+}
+
+export interface KioskTokenPayload {
+  organizationId: string;
+  kioskId: string;
+  allowedSiteId?: string;
+  type: "kiosk";
 }
 
 export async function signKioskToken(payload: {
@@ -44,12 +52,39 @@ export async function signKioskToken(payload: {
     .sign(getJwtSecretKey());
 }
 
+export async function verifyKioskToken(input: string): Promise<KioskTokenPayload | null> {
+  if (!input) return null;
+  try {
+    const { payload } = await jwtVerify(input, getJwtSecretKey(), {
+      algorithms: ["HS256"],
+    });
+    if (
+      payload.type !== "kiosk" ||
+      typeof payload.organizationId !== "string" ||
+      typeof payload.kioskId !== "string"
+    ) {
+      return null;
+    }
+    return {
+      organizationId: payload.organizationId,
+      kioskId: payload.kioskId,
+      allowedSiteId: typeof payload.allowedSiteId === "string" ? payload.allowedSiteId : undefined,
+      type: "kiosk",
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function decrypt(input: string): Promise<SessionPayload | null> {
   if (!input) return null;
   try {
     const { payload } = await jwtVerify(input, getJwtSecretKey(), {
       algorithms: ["HS256"],
     });
+    if (payload.type === "kiosk") {
+      return null;
+    }
     return payload as unknown as SessionPayload;
   } catch {
     return null;
@@ -62,12 +97,33 @@ export async function loginSession(
   organizationId: string | null = null,
   isPlatformUser: boolean = false
 ) {
-  const user = { userId, role, organizationId, isPlatformUser };
+  const jti = crypto.randomUUID();
   const expires = new Date(Date.now() + 24 * 60 * 60 * 1000);
-  const session = await encrypt(user);
+  const user: SessionPayload = {
+    userId,
+    role,
+    organizationId,
+    isPlatformUser,
+    jti,
+    type: "user",
+  };
+  const sessionToken = await encrypt(user, "24h");
+
+  // Persist server-side session record for immediate revocation on logout/deactivation
+  try {
+    const { authRepository } = await import("@/modules/auth/repository/auth.repository");
+    await authRepository.createSession({
+      userId,
+      organizationId,
+      token: hashToken(jti),
+      expiresAt: expires,
+    });
+  } catch (err) {
+    console.error("Failed to persist server-side session record:", err);
+  }
 
   const cookieStore = await cookies();
-  cookieStore.set(SESSION_COOKIE_NAME, session, {
+  cookieStore.set(SESSION_COOKIE_NAME, sessionToken, {
     expires,
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
@@ -78,6 +134,20 @@ export async function loginSession(
 
 export async function logoutSession() {
   const cookieStore = await cookies();
+  const current = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+
+  if (current) {
+    try {
+      const payload = await decrypt(current);
+      if (payload?.jti) {
+        const { authRepository } = await import("@/modules/auth/repository/auth.repository");
+        await authRepository.deleteSessionByToken(hashToken(payload.jti));
+      }
+    } catch {
+      // Best-effort revocation
+    }
+  }
+
   cookieStore.set(SESSION_COOKIE_NAME, "", {
     expires: new Date(0),
     httpOnly: true,
@@ -87,12 +157,29 @@ export async function logoutSession() {
   });
 }
 
-export async function getSession() {
+export async function getSession(): Promise<SessionPayload | null> {
   const cookieStore = await cookies();
   const session = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   if (!session) return null;
   try {
-    return await decrypt(session);
+    const payload = await decrypt(session);
+    if (!payload) return null;
+
+    // Enforce server-side session revocation and active user check when jti is present
+    if (payload.jti) {
+      const { authRepository } = await import("@/modules/auth/repository/auth.repository");
+      const activeSession = await authRepository.findActiveSessionWithUser(hashToken(payload.jti));
+      if (!activeSession) {
+        return null;
+      }
+      return {
+        ...payload,
+        role: activeSession.userRole as UserRole,
+        isPlatformUser: activeSession.isPlatformUser,
+      };
+    }
+
+    return payload;
   } catch {
     return null;
   }
@@ -136,7 +223,6 @@ export async function requireTenantContext() {
     throw new AppError("Unauthorized", 401, "UNAUTHORIZED");
   }
 
-  // A platform user MUST use requirePlatformTenantAccess or requireActiveTenantContext for support operations
   if (session.isPlatformUser) {
     if (session.supportTenantId) {
       throw new AppError("Platform user must use requirePlatformTenantAccess to act as tenant", 403, "FORBIDDEN");
@@ -187,9 +273,9 @@ export async function enterSupportSession(tenantId: string) {
     throw new AppError("Only platform users can enter support mode", 403, "FORBIDDEN");
   }
 
-  const payload = { ...session, supportTenantId: tenantId };
+  const payload: SessionPayload = { ...session, supportTenantId: tenantId };
   const expires = new Date(Date.now() + 2 * 60 * 60 * 1000); // 2 hours
-  const token = await encrypt(payload);
+  const token = await encrypt(payload, "2h");
 
   const cookieStore = await cookies();
   cookieStore.set(SESSION_COOKIE_NAME, token, {
@@ -205,10 +291,10 @@ export async function exitSupportSession() {
   const session = await getSession();
   if (!session || !session.isPlatformUser) return;
 
-  const payload = { ...session };
+  const payload: SessionPayload = { ...session };
   delete payload.supportTenantId;
   const expires = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
-  const token = await encrypt(payload);
+  const token = await encrypt(payload, "24h");
 
   const cookieStore = await cookies();
   cookieStore.set(SESSION_COOKIE_NAME, token, {

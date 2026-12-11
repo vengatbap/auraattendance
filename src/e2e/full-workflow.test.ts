@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { canRunDbTests } from "@/db/test-guard";
 import { db } from "@/db";
 import {
   organizations,
@@ -13,10 +14,12 @@ import {
   leaveTypes,
   leaveBalances,
   leaveRequests,
+  leaveTransactions,
   salarySettings,
   payrollPeriods,
   payrollRuns,
   payrollItems,
+  payslips,
   auditLogs,
 } from "@/db/schema";
 import bcrypt from "bcryptjs";
@@ -30,7 +33,7 @@ import { MoneyService } from "@/modules/payroll/services/money.service";
 import { PermissionService } from "@/lib/rbac";
 import { PunchInput, TrustedAttendanceContext } from "@/modules/attendance-engine/types";
 
-describe("🧪 Step 4: Full End-to-End Workforce Lifecycle Suite", { timeout: 60000 }, () => {
+describe.skipIf(!canRunDbTests)("🧪 Step 4: Full End-to-End Workforce Lifecycle Suite", { timeout: 60000 }, () => {
   let orgId: string;
   let tenantAdminUser: typeof users.$inferSelect;
   let managerUser: typeof users.$inferSelect;
@@ -548,5 +551,28 @@ describe("🧪 Step 4: Full End-to-End Workforce Lifecycle Suite", { timeout: 60
       expect(actions).toContain("PAYROLL_RUN_CREATED");
       expect(actions).toContain("PAYROLL_RUN_LOCKED");
     });
+  });
+
+  afterAll(async () => {
+    if (!orgId) return;
+    await db.delete(payslips).where(eq(payslips.organizationId, orgId));
+    await db.delete(payrollItems).where(eq(payrollItems.organizationId, orgId));
+    await db.delete(payrollRuns).where(eq(payrollRuns.organizationId, orgId));
+    await db.delete(payrollPeriods).where(eq(payrollPeriods.organizationId, orgId));
+    await db.delete(salarySettings).where(eq(salarySettings.organizationId, orgId));
+    await db.delete(leaveTransactions).where(eq(leaveTransactions.organizationId, orgId));
+    await db.delete(leaveRequests).where(eq(leaveRequests.organizationId, orgId));
+    await db.delete(leaveBalances).where(eq(leaveBalances.organizationId, orgId));
+    await db.delete(leaveTypes).where(eq(leaveTypes.organizationId, orgId));
+    await db.delete(attendanceAdjustments).where(eq(attendanceAdjustments.organizationId, orgId));
+    await db.delete(attendanceEvents).where(eq(attendanceEvents.organizationId, orgId));
+    await db.delete(attendanceLogs).where(eq(attendanceLogs.organizationId, orgId));
+    await db.delete(attendanceCredentials).where(eq(attendanceCredentials.organizationId, orgId));
+    await db.delete(auditLogs).where(eq(auditLogs.organizationId, orgId));
+    await db.delete(employees).where(eq(employees.organizationId, orgId));
+    await db.delete(departments).where(eq(departments.organizationId, orgId));
+    await db.delete(sites).where(eq(sites.organizationId, orgId));
+    await db.delete(users).where(eq(users.organizationId, orgId));
+    await db.delete(organizations).where(eq(organizations.id, orgId));
   });
 });

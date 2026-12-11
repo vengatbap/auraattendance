@@ -10,8 +10,8 @@ export const metadata = {
 export default async function OperationsPage() {
   const session = await getSession();
   
-  if (!session || PermissionService.cannot(session, "attendance.read")) {
-    redirect("/login");
+  if (!session || PermissionService.cannot(session, "attendance.adjust")) {
+    redirect("/dashboard");
   }
 
   return (

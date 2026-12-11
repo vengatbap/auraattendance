@@ -1,9 +1,8 @@
-import { getSession, requireActiveTenantContext } from "@/lib/auth";
+import { requireActiveTenantContext } from "@/lib/auth";
 import { PermissionService } from "@/modules/permissions/service/permission.service";
 import { redirect } from "next/navigation";
-import { db } from "@/db";
-import { payslips } from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { PayslipRepository } from "@/modules/payroll/repository/payslip.repository";
+import { formatMoneyDisplay } from "@/modules/payroll/services/money.service";
 import Link from "next/link";
 import { FileText, Printer } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -14,18 +13,7 @@ export default async function PayslipsOverviewPage() {
     redirect("/dashboard");
   }
 
-  const allPayslips = await db.query.payslips.findMany({
-    where: eq(payslips.organizationId, session.organizationId),
-    with: {
-      employee: true,
-      run: {
-        with: {
-          period: true,
-        }
-      }
-    },
-    orderBy: (payslips, { desc }) => [desc(payslips.periodEnd)]
-  });
+  const allPayslips = await PayslipRepository.listByOrganization(session.organizationId);
 
   return (
     <div className="p-6 max-w-6xl mx-auto space-y-6">
@@ -67,10 +55,10 @@ export default async function PayslipsOverviewPage() {
                   <p className="text-xs text-muted-foreground">{payslip.periodStart} to {payslip.periodEnd}</p>
                 </td>
                 <td className="px-6 py-4 whitespace-nowrap text-right text-sm">
-                  ${payslip.grossPay}
+                  {formatMoneyDisplay(payslip.grossPay, payslip.currency)}
                 </td>
                 <td className="px-6 py-4 whitespace-nowrap text-right font-bold text-sm">
-                  ${payslip.netPay}
+                  {formatMoneyDisplay(payslip.netPay, payslip.currency)}
                 </td>
                 <td className="px-6 py-4 whitespace-nowrap text-right text-sm">
                   <Link href={`/dashboard/payroll/payslips/${payslip.employeeId}?runId=${payslip.payrollRunId}`}>

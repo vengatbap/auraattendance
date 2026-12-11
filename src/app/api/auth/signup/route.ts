@@ -1,11 +1,9 @@
-import { NextResponse } from "next/server";
-import { db } from "@/db";
-import { organizations, users } from "@/db/schema";
 import { z } from "zod";
-import bcrypt from "bcryptjs";
-import { loginSession } from "@/lib/auth";
+import { authService } from "@/modules/auth/service/auth.service";
 import { logger } from "@/lib/logger";
-import { AuditService } from "@/modules/audit/service/audit.service";
+import { isAllowed } from "@/lib/rate-limit";
+import { createApiResponse } from "@/lib/api-response";
+import { parseJsonBody, handleApiError } from "@/lib/api-helpers";
 
 const signupSchema = z.object({
   organizationName: z.string().min(2, "Organization name must be at least 2 characters").max(255),
@@ -22,92 +20,35 @@ const signupSchema = z.object({
 export async function POST(req: Request) {
   return logger.track("Signup API", async () => {
     try {
-      const data = await req.json();
-      const parsed = signupSchema.safeParse(data);
+      const ip =
+        req.headers.get("x-forwarded-for")?.split(",")[0].trim() ||
+        req.headers.get("x-real-ip") ||
+        "127.0.0.1";
 
+      if (!isAllowed(`signup:${ip}`, 5, 60 * 60 * 1000)) {
+        return createApiResponse({
+          success: false,
+          message: "Too many signup attempts. Please try again later.",
+          status: 429,
+        });
+      }
+
+      const bodyResult = await parseJsonBody(req);
+      if (bodyResult.error) return bodyResult.error;
+
+      const parsed = signupSchema.safeParse(bodyResult.data);
       if (!parsed.success) {
-        return NextResponse.json(
-          {
-            success: false,
-            message: "Validation failed",
-            data: null,
-            meta: null,
-            errors: parsed.error.flatten().fieldErrors,
-          },
-          { status: 400 }
-        );
+        return createApiResponse({
+          success: false,
+          message: "Validation failed",
+          errors: parsed.error.flatten().fieldErrors,
+          status: 400,
+        });
       }
 
-      const { organizationName, organizationSlug, ownerName, ownerEmail, ownerPassword } = parsed.data;
+      const signupResult = await authService.signup(parsed.data);
 
-      // Check organization slug uniqueness
-      const existingOrg = await db
-        .select()
-        .from(organizations)
-        .where(eq(organizations.slug, organizationSlug))
-        .limit(1);
-
-      if (existingOrg.length > 0) {
-        throw new Error("SLUG_ALREADY_EXISTS");
-      }
-
-      // Check user email uniqueness
-      const existingUser = await db
-        .select()
-        .from(users)
-        .where(eq(users.email, ownerEmail))
-        .limit(1);
-
-      if (existingUser.length > 0) {
-        throw new Error("EMAIL_ALREADY_EXISTS");
-      }
-
-      // Create organization
-      const [org] = await db
-        .insert(organizations)
-        .values({
-          name: organizationName,
-          slug: organizationSlug,
-          subscriptionPlan: "trial",
-          trialEndsAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000), // 14-day trial
-        })
-        .returning();
-
-      // Hash owner password
-      const passwordHash = await bcrypt.hash(ownerPassword, 12);
-
-      // Create owner admin
-      const [owner] = await db
-        .insert(users)
-        .values({
-          organizationId: org.id,
-          email: ownerEmail,
-          passwordHash,
-          role: "admin",
-          name: ownerName,
-        })
-        .returning();
-
-      const signupResult = { org, owner };
-
-      // Log audit events outside transaction to keep transaction block fast
-      void AuditService.log({
-        organizationId: signupResult.org.id,
-        userId: signupResult.owner.id,
-        action: "organization_signup",
-        entity: "organization",
-        entityId: signupResult.org.id,
-        details: { orgName: organizationName, ownerEmail },
-      });
-
-      // Login session setting
-      await loginSession(
-        signupResult.owner.id,
-        signupResult.owner.role as "super_admin" | "admin",
-        signupResult.org.id
-      );
-
-      return NextResponse.json({
+      return createApiResponse({
         success: true,
         message: "Organization signed up successfully.",
         data: {
@@ -123,51 +64,10 @@ export async function POST(req: Request) {
             role: signupResult.owner.role,
           },
         },
-        meta: null,
-        errors: null,
+        status: 201,
       });
-    } catch (err: unknown) {
-      const error = err as Error;
-      if (error.message === "SLUG_ALREADY_EXISTS") {
-        return NextResponse.json(
-          {
-            success: false,
-            message: "Company slug is already in use.",
-            data: null,
-            meta: null,
-            errors: { organizationSlug: ["This link slug is already taken"] },
-          },
-          { status: 409 }
-        );
-      }
-
-      if (error.message === "EMAIL_ALREADY_EXISTS") {
-        return NextResponse.json(
-          {
-            success: false,
-            message: "Email address is already in use.",
-            data: null,
-            meta: null,
-            errors: { ownerEmail: ["An administrator with this email already exists"] },
-          },
-          { status: 409 }
-        );
-      }
-
-      logger.error("Signup failed", error);
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Internal server error.",
-          data: null,
-          meta: null,
-          errors: { global: ["An unexpected error occurred during signup"] },
-        },
-        { status: 500 }
-      );
+    } catch (error) {
+      return handleApiError(error, "Failed to complete signup", "POST /api/auth/signup");
     }
   });
 }
-
-// Helper eq import
-import { eq } from "drizzle-orm";

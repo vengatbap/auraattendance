@@ -1,6 +1,6 @@
 import { db } from "@/db";
 import { organizations, users, employees, attendanceLogs } from "@/db/schema";
-import { eq, sql, and } from "drizzle-orm";
+import { eq, sql, and, desc, isNull } from "drizzle-orm";
 import { ConflictError, NotFoundError } from "@/lib/errors";
 
 export const organizationRepository = {
@@ -97,5 +97,47 @@ export const organizationRepository = {
         return acc;
       }, {} as Record<string, number>),
     };
+  },
+
+  async listTenantsWithActivity(limit = 100, offset = 0) {
+    return db
+      .select({
+        id: organizations.id,
+        name: organizations.name,
+        slug: organizations.slug,
+        subscriptionPlan: organizations.subscriptionPlan,
+        status: organizations.status,
+        trialEndsAt: organizations.trialEndsAt,
+        createdAt: organizations.createdAt,
+        featureFlags: organizations.featureFlags,
+        lastActivityAt: sql<string>`COALESCE(
+          (SELECT MAX(created_at) FROM ${attendanceLogs} WHERE ${attendanceLogs.organizationId} = ${organizations.id}),
+          ${organizations.updatedAt}
+        )`,
+      })
+      .from(organizations)
+      .where(isNull(organizations.deletedAt))
+      .orderBy(desc(organizations.createdAt))
+      .limit(limit)
+      .offset(offset);
+  },
+
+  async listPlatformUsers(limit = 100, offset = 0) {
+    return db
+      .select({
+        id: users.id,
+        name: users.name,
+        email: users.email,
+        role: users.role,
+        isPlatformUser: users.isPlatformUser,
+        createdAt: users.createdAt,
+        organizationName: organizations.name,
+      })
+      .from(users)
+      .leftJoin(organizations, eq(users.organizationId, organizations.id))
+      .where(isNull(users.deletedAt))
+      .orderBy(desc(users.createdAt))
+      .limit(limit)
+      .offset(offset);
   },
 };
